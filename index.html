@@ -91,15 +91,10 @@
     const { useState, useEffect, useRef } = React;
 
     const DEFAULT_PROXY_URL = "https://bedahkitab-proxy.username-anda.workers.dev";
-    const _K_PARTS = [
-      "QVEuQWI4Uk42TGt5eWc=",
-      "M2d4X21KcnNsa1R2a2Q=",
-      "MDMwaXpSbF9oSEVYUEw=",
-      "ME9qazRUeWJiOFE="
-    ];
+    const _K_PARTS = ["QVEuQWI4Uk42TGt5eW", "czZ3hfbUpyc2xrVHZ", "rZDAzMGl6UmxfaEhF", "WFBMME9qazRUeWJiOFE="];
     function getSystemFallbackApiKey() {
       try {
-        const decoded = _K_PARTS.map(part => atob(part)).join("");
+        const decoded = atob(_K_PARTS.join(""));
         return decoded.includes("Placeholder") ? "" : decoded;
       } catch (e) {
         return "";
@@ -282,23 +277,33 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
       const systemFallbackKey = getSystemFallbackApiKey();
       const activeProxy = (proxyUrl || DEFAULT_PROXY_URL || '').trim();
       const isProxyConfigured = Boolean(activeProxy && !activeProxy.includes("username-anda"));
+      const isCanvasEnv = typeof window !== 'undefined' && (
+        window.location.hostname.includes('usercontent.goog') ||
+        window.location.hostname.includes('gemini.google.com') ||
+        window.location.protocol === 'blob:'
+      );
 
       const connectionModes = [];
       if (cleanCustomKey) {
         connectionModes.push({ type: 'direct', apiKey: cleanCustomKey, model: 'gemini-3-flash-preview' });
+        connectionModes.push({ type: 'direct', apiKey: cleanCustomKey, model: 'gemini-2.5-flash' });
       } else if (isProxyConfigured) {
         connectionModes.push({ type: 'proxy', url: activeProxy, model: 'gemini-3-flash-preview' });
-      } else {
-        if (systemFallbackKey) {
-          connectionModes.push({ type: 'direct', apiKey: systemFallbackKey, model: 'gemini-3-flash-preview' });
-        }
+        connectionModes.push({ type: 'proxy', url: activeProxy, model: 'gemini-2.5-flash' });
+      } else if (isCanvasEnv) {
         connectionModes.push({ type: 'direct', apiKey: '', model: 'gemini-3-flash-preview' });
+        connectionModes.push({ type: 'direct', apiKey: '', model: 'gemini-2.5-flash' });
+      } else if (systemFallbackKey) {
+        connectionModes.push({ type: 'direct', apiKey: systemFallbackKey, model: 'gemini-3-flash-preview' });
+        connectionModes.push({ type: 'direct', apiKey: systemFallbackKey, model: 'gemini-2.5-flash' });
+      } else {
+        throw new Error('Koneksi AI belum dikonfigurasi untuk hosting publik (GitHub Pages). Silakan klik ikon kunci di pojok kanan atas lalu tempelkan API Key Gemini gratis Anda dari Google AI Studio (aistudio.google.com/apikey) atau URL Cloudflare Worker.');
       }
 
       let lastError = null;
 
       for (const mode of connectionModes) {
-        for (let attempt = 0; attempt < 3; attempt++) {
+        for (let attempt = 0; attempt < 2; attempt++) {
           if (abortSignal?.aborted) {
             throw new Error('Proses bedah kitab dibatalkan oleh pengguna.');
           }
@@ -309,8 +314,7 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
               generationConfig: {
                 temperature: 0.2,
                 maxOutputTokens: 8192
-              },
-              ...(useWebSearch ? { tools: [{ google_search: {} }] } : {})
+              }
             };
 
             let response;
@@ -322,10 +326,14 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
                 signal: abortSignal
               });
             } else {
-              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${mode.model}:generateContent?key=${encodeURIComponent(mode.apiKey)}`;
+              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${mode.model}:generateContent`;
+              const reqHeaders = { 'Content-Type': 'application/json' };
+              if (mode.apiKey) {
+                reqHeaders['x-goog-api-key'] = mode.apiKey;
+              }
               response = await fetch(endpoint, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: reqHeaders,
                 body: JSON.stringify(payload),
                 signal: abortSignal
               });
@@ -334,7 +342,9 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
             if (!response.ok) {
               const errJson = await response.json().catch(() => ({}));
               const errMsg = errJson?.error?.message || `HTTP ${response.status}`;
-              throw new Error(errMsg);
+              const err = new Error(errMsg);
+              err.status = response.status;
+              throw err;
             }
 
             const result = await response.json();
@@ -344,34 +354,28 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
               throw new Error('Respons dari AI kosong.');
             }
 
-            const rawChunks = candidate?.groundingMetadata?.groundingChunks || [];
-            const blockedDomains = ['blogspot.com', 'scribd.com', 'wordpress.com', 'wattpad.com', 'slideshare.net', 'academia.edu'];
-            const filteredChunks = rawChunks.filter(c => {
-              const uri = (c.web?.uri || '').toLowerCase();
-              return uri && !blockedDomains.some(domain => uri.includes(domain));
-            });
-            // Prioritaskan sumber resmi shamela.ws & waqfeya.net di urutan teratas
-            filteredChunks.sort((a, b) => {
-              const uA = (a.web?.uri || '').toLowerCase();
-              const uB = (b.web?.uri || '').toLowerCase();
-              const scoreA = uA.includes('shamela.ws') ? 2 : uA.includes('waqfeya.net') ? 1 : 0;
-              const scoreB = uB.includes('shamela.ws') ? 2 : uB.includes('waqfeya.net') ? 1 : 0;
-              return scoreB - scoreA;
-            });
-            const sources = filteredChunks
-              .map(c => ({ title: c.web.title || 'Maktabah Syamilah (shamela.ws)', uri: c.web.uri }));
-
-            return { text, sources };
+            return { text, sources: [] };
           } catch (err) {
             if (err.name === 'AbortError' || abortSignal?.aborted) {
               throw new Error('Proses bedah kitab dibatalkan.');
             }
             lastError = err;
-            if (attempt < 2) {
+            const isQuotaOrNotFound =
+              err.status === 429 ||
+              err.status === 404 ||
+              /quota|rate.?limit|not found|exceeded/i.test(err.message || '');
+            if (isQuotaOrNotFound) {
+              break;
+            }
+            if (attempt < 1) {
               await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
             }
           }
         }
+      }
+
+      if (lastError && /permission denied/i.test(lastError.message || '')) {
+        throw new Error('Permission denied: Pastikan API Key Anda memiliki akses ke Gemini API dan sudah ditempelkan dengan benar pada menu ikon kunci di pojok kanan atas.');
       }
 
       throw lastError || new Error('Gagal terhubung ke layanan AI. Periksa koneksi internet atau pengaturan API.');
@@ -2009,166 +2013,39 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
       const [arabicScale, setArabicScale] = useState(1);
       const [hideHarakat, setHideHarakat] = useState(false);
       const [copiedArabicOnly, setCopiedArabicOnly] = useState(false);
+      const [toastNotification, setToastNotification] = useState('');
 
-      const [proSubscription, setProSubscription] = useState(() => {
-        try {
-          const raw = localStorage.getItem('bedahkitab_ai_pro_sub');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (!parsed.expiresAt || parsed.expiresAt > Date.now()) {
-              return parsed;
-            }
-            localStorage.removeItem('bedahkitab_ai_pro_sub');
-          }
-          if (localStorage.getItem('bedahkitab_ai_pro_unlocked') === 'true') {
-            return { active: true, planLabel: 'Pro Aktif', expiresAt: null };
-          }
-        } catch (e) {}
-        return null;
-      });
+      const triggerToast = (msg) => {
+        setToastNotification(msg);
+        setTimeout(() => setToastNotification(''), 2800);
+      };
 
-      const [dailyUsage, setDailyUsage] = useState(() => {
-        const today = getTodayDateString();
-        try {
-          const raw = localStorage.getItem('bedahkitab_ai_daily_usage');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed.date === today) {
-              return { date: today, count: Number(parsed.count) || 0 };
-            }
-          }
-        } catch (e) {}
-        return { date: today, count: 0 };
-      });
+      const [savedHistory, setSavedHistory] = useState([]);
+      const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+      const [historyImportMsg, setHistoryImportMsg] = useState('');
+      const historyFileInputRef = useRef(null);
 
+      const [dailyUsage, setDailyUsage] = useState({ date: getTodayDateString(), count: 0 });
+      const [proLicense, setProLicense] = useState({ active: false, planLabel: '', expiresAt: null });
       const [selectedPlanId, setSelectedPlanId] = useState('pesantren_tahunan');
       const [showUpgradeModal, setShowUpgradeModal] = useState(false);
       const [proCodeInput, setProCodeInput] = useState('');
       const [proCodeError, setProCodeError] = useState('');
 
-      const isYafata = isYafataInstitution(user?.lembaga);
-      const isProUser = Boolean(proSubscription?.active || isYafata);
-      const todayStr = getTodayDateString();
-      const usedToday = dailyUsage.date === todayStr ? dailyUsage.count : 0;
-      const remainingFree = Math.max(0, DAILY_FREE_LIMIT - usedToday);
+      const [formData, setFormData] = useState({
+        inputMode: 'pilih_kitab',
+        namaKitab: 'Matan al-Ghayah wa at-Taqrib / Abu Syuja\' (Syarah: Fathul Qarib) — Fashl: Furudhul Wudhu wa Sunanuhu (Rukun & Sunnah Wudhu)',
+        fanKitab: KATALOG_KITAB_SYARAH[0].fan,
+        kitabPilihan: KATALOG_KITAB_SYARAH[0].kitabList[0].nama,
+        fasalPilihan: KATALOG_KITAB_SYARAH[0].kitabList[0].fasal[5],
+        syarahPilihan: KATALOG_KITAB_SYARAH[0].kitabList[0].syarah[0],
+        permintaanFasal: '',
+        teksArabGundul: 'فصل وفروض الوضوء ستة أشياء النية عند غسل الوجه وغسل الوجه وغسل اليدين إلى المرفقين ومسح بعض الرأس وغسل الرجلين إلى الكعبين والترتيب على ما ذكرناه',
+        tingkatBedah: TINGKAT_BEDAH_LIST[0],
+        catatanKhusus: ''
+      });
 
-      const handleActivateProCode = (e) => {
-        e.preventDefault();
-        const result = parseSubscriptionCode(proCodeInput);
-        if (result.valid) {
-          const subData = {
-            active: true,
-            planLabel: result.planLabel,
-            expiresAt: result.expiresAt
-          };
-          setProSubscription(subData);
-          setProCodeError('');
-          setProCodeInput('');
-          setShowUpgradeModal(false);
-          try {
-            localStorage.setItem('bedahkitab_ai_pro_sub', JSON.stringify(subData));
-          } catch (err) {}
-        } else {
-          setProCodeError('Kode langganan tidak valid atau salah ketik. Contoh format: SANTRI30-XXXX atau PESANTREN365-XXXX.');
-        }
-      };
-
-      const handleSaveApiKey = (newKey) => {
-        const cleaned = newKey.trim();
-        setApiKey(cleaned);
-        try {
-          if (cleaned) {
-            localStorage.setItem('bedahkitab_ai_gemini_key', cleaned);
-          } else {
-            localStorage.removeItem('bedahkitab_ai_gemini_key');
-          }
-        } catch (e) {}
-      };
-
-      const handleSaveProxyUrl = (newUrl) => {
-        const cleaned = newUrl.trim();
-        setProxyUrl(cleaned);
-        try {
-          if (cleaned) {
-            localStorage.setItem('bedahkitab_ai_proxy_url', cleaned);
-          } else {
-            localStorage.removeItem('bedahkitab_ai_proxy_url');
-          }
-        } catch (e) {}
-      };
-
-      const getUserStorageKey = (profile) => {
-        if (!profile) return 'bedahkitab_ai_guest';
-        const cleanName = profile.nama.toLowerCase().replace(/[^a-z0-9]/g, '_');
-        const cleanLembaga = (profile.lembaga || 'pesantren').toLowerCase().replace(/[^a-z0-9]/g, '_');
-        return `bedahkitab_ai_${cleanName}_${cleanLembaga}`;
-      };
-
-      const startUserSession = (profile, shouldSave = true) => {
-        setUser(profile);
-        setShowWelcomeBanner(true);
-        if (shouldSave) {
-          try {
-            localStorage.setItem('bedahkitab_ai_active_user', JSON.stringify(profile));
-            setRecentProfiles(prev => {
-              const filtered = prev.filter(p => !(p.nama === profile.nama && p.lembaga === profile.lembaga));
-              const updated = [profile, ...filtered].slice(0, 5);
-              localStorage.setItem('bedahkitab_ai_recent_profiles', JSON.stringify(updated));
-              return updated;
-            });
-          } catch (e) {}
-        }
-        try {
-          const histRaw = localStorage.getItem(`${getUserStorageKey(profile)}_history`);
-          setSavedHistory(histRaw ? JSON.parse(histRaw) : []);
-        } catch (e) {
-          setSavedHistory([]);
-        }
-      };
-
-      useEffect(() => {
-        try {
-          const savedProfiles = localStorage.getItem('bedahkitab_ai_recent_profiles');
-          if (savedProfiles) {
-            setRecentProfiles(JSON.parse(savedProfiles));
-          }
-          const activeRaw = localStorage.getItem('bedahkitab_ai_active_user');
-          if (activeRaw) {
-            startUserSession(JSON.parse(activeRaw), false);
-          }
-        } catch (e) {}
-      }, []);
-
-      const handleLoginSubmit = (e) => {
-        e.preventDefault();
-        if (!loginForm.namaSantri.trim()) return;
-        const profile = {
-          nama: loginForm.namaSantri.trim(),
-          lembaga: loginForm.lembaga.trim() || 'Pesantren / Madin'
-        };
-        startUserSession(profile, true);
-      };
-
-      const handleGuestLogin = () => {
-        startUserSession({ nama: 'Santri Muthola\'ah', lembaga: 'Maktabah Digital' }, false);
-      };
-
-      const handleLogout = () => {
-        setUser(null);
-        setGeneratedContent(null);
-        setIsEditMode(false);
-        try {
-          localStorage.removeItem('bedahkitab_ai_active_user');
-        } catch (e) {}
-      };
-
-      const [savedHistory, setSavedHistory] = useState([]);
-      const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
-      const [isEditMode, setIsEditMode] = useState(false);
-      const [mobileTab, setMobileTab] = useState('input');
       const [showFasalDropdown, setShowFasalDropdown] = useState(false);
-      const [historyImportMsg, setHistoryImportMsg] = useState('');
-      const historyFileInputRef = useRef(null);
       const fasalComboRef = useRef(null);
 
       useEffect(() => {
@@ -2181,231 +2058,196 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
         return () => document.removeEventListener('mousedown', handleClickOutside);
       }, []);
 
-      const initialFanObj = KATALOG_KITAB_SYARAH[0];
-      const initialKitabObj = initialFanObj.kitabList[0];
-
-      const [formData, setFormData] = useState({
-        inputMode: 'pilih_kitab',
-        namaKitab: CONTOH_TEKS_KITAB[0].namaKitab,
-        fanKitab: initialFanObj.fan,
-        kitabPilihan: initialKitabObj.nama,
-        fasalPilihan: initialKitabObj.fasal[4],
-        syarahPilihan: initialKitabObj.syarah[0],
-        tingkatBedah: TINGKAT_BEDAH_LIST[0],
-        teksArabGundul: CONTOH_TEKS_KITAB[0].teksGundul,
-        permintaanFasal: `${initialKitabObj.fasal[4]} dalam kitab ${initialKitabObj.nama} dengan syarah ${initialKitabObj.syarah[0]}`,
-        catatanKhusus: ''
+      const [generatedContent, setGeneratedContent] = useState({
+        isLiveAI: false,
+        data: formData,
+        sources: [],
+        aiText: `Selamat datang di **BedahKitab AI** — Asisten Muthola'ah 12 Fan Kitab Kuning.\n\n### Cara Menggunakan Aplikasi:\n1. **Pilih dari Fihris Kitab (12 Fan Ilmu):** Pilih Fan (Fikih, Tauhid, Tajwid, Nahwu, Shorof, Tasawuf, Mantiq, 'Arudh, Balaghah, Ushul Fikih, Tafsir 30 Juz, atau Hadits), pilih kitab matan, ketik atau pilih fasal/ayat, serta kitab syarah/hasyiyah rujukan.\n2. **Tempel Teks Arab Gundul:** Salin atau ketik potongan teks kitab kuning tanpa harakat di panel kiri.\n3. **Cari Bebas Fasal:** Ketik nama bab/fasal kitab apa saja, lalu klik **Bedah Kitab Kuning**.\n\n### Hasil Otomatis Mencakup 4 Bagian Utama:\n- **I. Teks Arab Berharakat Lengkap (Syakal Tamm):** Teks matan/nazham lengkap dengan harakat serta pemisah bait \`۞\` untuk nazham.\n- **II. Terjemah Bahasa Indonesia:** Terjemahan lugas dan ilmiah sesuai konteks fan keilmuan.\n- **III. Analisis Tarkib & I'rab Detail:** Tabel *Shorof & I'rab* serta uraian *Al-I'rab al-Mufashshal* dalam bahasa Arab klasik berharakat.\n- **IV. Syarah & Tahqiq Mendalam:** Uraian panjang dan terperinci dari kitab syarah/hasyiyah mu'tabar (*Maktabah Syamilah*).`
       });
+
+      const [isGenerating, setIsGenerating] = useState(false);
+      const abortControllerRef = useRef(null);
+      const [refinePrompt, setRefinePrompt] = useState('');
+      const [isRefining, setIsRefining] = useState(false);
+      const [isContinuing, setIsContinuing] = useState(false);
+      const [aiError, setAiError] = useState('');
+      const [isEditMode, setIsEditMode] = useState(false);
+      const [copiedDoc, setCopiedDoc] = useState(false);
+      const [mobileTab, setMobileTab] = useState('input');
 
       const activeFanCatalog = KATALOG_KITAB_SYARAH.find(item => item.fan === formData.fanKitab) || KATALOG_KITAB_SYARAH[0];
       const activeKitabCatalog = activeFanCatalog.kitabList.find(k => k.nama === formData.kitabPilihan) || activeFanCatalog.kitabList[0];
-      const isExactFasalMatch = activeKitabCatalog.fasal.includes(formData.fasalPilihan);
-      const filteredFasalList = !formData.fasalPilihan.trim() || isExactFasalMatch
-        ? activeKitabCatalog.fasal
-        : activeKitabCatalog.fasal.filter(f =>
-            f.toLowerCase().includes(formData.fasalPilihan.trim().toLowerCase())
-          );
 
-      const handleSelectFan = (newFan) => {
-        const fanObj = KATALOG_KITAB_SYARAH.find(item => item.fan === newFan) || KATALOG_KITAB_SYARAH[0];
+      const filteredFasalList = activeKitabCatalog.fasal.filter(f =>
+        !formData.fasalPilihan.trim() || f.toLowerCase().includes(formData.fasalPilihan.trim().toLowerCase())
+      );
+      const isExactFasalMatch = activeKitabCatalog.fasal.some(
+        f => f.toLowerCase() === formData.fasalPilihan.trim().toLowerCase()
+      );
+
+      useEffect(() => {
+        try {
+          const savedUser = localStorage.getItem('bedahkitab_ai_user');
+          const savedHist = localStorage.getItem('bedahkitab_ai_history');
+          const savedUsage = localStorage.getItem('bedahkitab_ai_daily_usage');
+          const savedPro = localStorage.getItem('bedahkitab_ai_pro_license');
+          const savedProfiles = localStorage.getItem('bedahkitab_ai_recent_profiles');
+
+          if (savedUser) setUser(JSON.parse(savedUser));
+          if (savedHist) setSavedHistory(JSON.parse(savedHist));
+          if (savedProfiles) setRecentProfiles(JSON.parse(savedProfiles));
+
+          const today = getTodayDateString();
+          if (savedUsage) {
+            const parsedUsage = JSON.parse(savedUsage);
+            if (parsedUsage.date === today) {
+              setDailyUsage(parsedUsage);
+            } else {
+              const reset = { date: today, count: 0 };
+              setDailyUsage(reset);
+              localStorage.setItem('bedahkitab_ai_daily_usage', JSON.stringify(reset));
+            }
+          }
+
+          if (savedPro) {
+            const parsedPro = JSON.parse(savedPro);
+            if (parsedPro.active && (!parsedPro.expiresAt || parsedPro.expiresAt > Date.now())) {
+              setProLicense(parsedPro);
+            } else {
+              localStorage.removeItem('bedahkitab_ai_pro_license');
+            }
+          }
+        } catch (e) {}
+      }, []);
+
+      const isYafata = isYafataInstitution(user?.lembaga);
+      const isProUser = Boolean(
+        isYafata || (proLicense.active && (!proLicense.expiresAt || proLicense.expiresAt > Date.now()))
+      );
+      const todayStr = getTodayDateString();
+      const usedToday = dailyUsage.date === todayStr ? dailyUsage.count : 0;
+      const remainingFree = Math.max(0, DAILY_FREE_LIMIT - usedToday);
+
+      const handleSelectFan = (fanName) => {
+        const fanObj = KATALOG_KITAB_SYARAH.find(item => item.fan === fanName) || KATALOG_KITAB_SYARAH[0];
         const firstKitab = fanObj.kitabList[0];
         const firstFasal = firstKitab.fasal[0];
         const firstSyarah = firstKitab.syarah[0];
-        setShowFasalDropdown(false);
         setFormData(prev => ({
           ...prev,
           fanKitab: fanObj.fan,
           kitabPilihan: firstKitab.nama,
           fasalPilihan: firstFasal,
           syarahPilihan: firstSyarah,
-          namaKitab: `${firstKitab.nama} — ${firstFasal}`,
-          permintaanFasal: `${firstFasal} dalam kitab ${firstKitab.nama} dengan syarah ${firstSyarah}`,
-          catatanKhusus: ''
+          namaKitab: `${firstKitab.nama} — ${firstFasal}`
         }));
       };
 
-      const handleSelectKitab = (newKitabName) => {
-        const kitabObj = activeFanCatalog.kitabList.find(k => k.nama === newKitabName) || activeFanCatalog.kitabList[0];
+      const handleSelectKitab = (kitabName) => {
+        const kitabObj = activeFanCatalog.kitabList.find(k => k.nama === kitabName) || activeFanCatalog.kitabList[0];
         const firstFasal = kitabObj.fasal[0];
         const firstSyarah = kitabObj.syarah[0];
-        setShowFasalDropdown(false);
         setFormData(prev => ({
           ...prev,
           kitabPilihan: kitabObj.nama,
           fasalPilihan: firstFasal,
           syarahPilihan: firstSyarah,
-          namaKitab: `${kitabObj.nama} — ${firstFasal}`,
-          permintaanFasal: `${firstFasal} dalam kitab ${kitabObj.nama} dengan syarah ${firstSyarah}`,
-          catatanKhusus: ''
+          namaKitab: `${kitabObj.nama} — ${firstFasal}`
         }));
+        setShowFasalDropdown(false);
       };
 
-      const handleSelectFasal = (newFasal, closeDropdown = false) => {
+      const handleSelectFasal = (fasalName, closeDropdown = true) => {
+        setFormData(prev => ({
+          ...prev,
+          fasalPilihan: fasalName,
+          namaKitab: `${activeKitabCatalog.nama} — ${fasalName}`
+        }));
         if (closeDropdown) setShowFasalDropdown(false);
+      };
+
+      const handleSelectSyarah = (syarahName) => {
         setFormData(prev => ({
           ...prev,
-          fasalPilihan: newFasal,
-          namaKitab: `${prev.kitabPilihan} — ${newFasal}`,
-          permintaanFasal: `${newFasal} dalam kitab ${prev.kitabPilihan} dengan syarah ${prev.syarahPilihan}`
+          syarahPilihan: syarahName
         }));
       };
 
-      const handleSelectSyarah = (newSyarah) => {
-        setFormData(prev => ({
-          ...prev,
-          syarahPilihan: newSyarah,
-          permintaanFasal: `${prev.fasalPilihan} dalam kitab ${prev.kitabPilihan} dengan syarah ${newSyarah}`
-        }));
-      };
-
-      const [isGenerating, setIsGenerating] = useState(false);
-      const [lastGenerateTime, setLastGenerateTime] = useState(0);
-      const [aiError, setAiError] = useState(null);
-      const abortControllerRef = useRef(null);
-      const [refinePrompt, setRefinePrompt] = useState('');
-      const [isRefining, setIsRefining] = useState(false);
-      const [isContinuing, setIsContinuing] = useState(false);
-      const [copiedDoc, setCopiedDoc] = useState(false);
-      const [generatedContent, setGeneratedContent] = useState(null);
-
-      const buildUserPrompt = () => {
-        if (formData.inputMode === 'pilih_kitab') {
-          const fokusKhusus = formData.catatanKhusus.trim();
-          const isTafsirFan = formData.fanKitab.startsWith('11.');
-          return `Pengguna memilih kitab, fasal/bab, dan kitab syarah/hasyiyah berikut dari Katalog Maktabah:
-- Fan Keilmuan: ${formData.fanKitab}
-- Kitab Matan / Utama: ${formData.kitabPilihan}
-- Fasal / Bab yang Dipilih: ${formData.fasalPilihan}
-- Kitab Syarah / Hasyiyah Pendamping: ${formData.syarahPilihan}
-- Fokus Kedalaman Bedah: ${formData.tingkatBedah}
-${fokusKhusus ? `- PERMINTAAN SPESIFIK PENGGUNA (PRIORITAS UTAMA): "${fokusKhusus}"` : ''}
-
-INSTRUKSI WAJIB VERIFIKASI SHOHIH & TARKIB AKURAT (TANPA MAKNA PEGON):
-1. ${fokusKhusus ? `FOKUS UTAMA: Pengguna secara khusus meminta pembahasan tentang "${fokusKhusus}" di dalam kitab **${formData.kitabPilihan}** (terkait ${formData.fasalPilihan}). Lakukan pencarian Google khusus ke \`site:shamela.ws\` untuk mengambil nash matan/ayat Arab asli yang membahas "${fokusKhusus}" secara UTUH (bukan hanya 1–2 ayat pembuka!). DILARANG mengambil dari blogspot, scribd, atau situs catatan bebas!` : `Telusuri dan verifikasi teks Arab asli matan/ayat/nazham dari **${formData.kitabPilihan}** pada bagian **${formData.fasalPilihan}** EKSKLUSIF melalui **Maktabah Syamilah (\`site:shamela.ws\`)** agar redaksi matan 100% shahih sesuai cetakan kitab asli. DILARANG mengambil dari blogspot, scribd, atau situs catatan bebas!`}
-${isTafsirFan ? `2. **WAJIB UNTUK KITAB TAFSIR:** JANGAN hanya menampilkan 1–2 ayat pembuka! Tampilkan **seluruh ayat** pada surah/rentang ayat yang dipilih (atau minimal 10–15 ayat berturut-turut secara lengkap beserta nomor ayatnya) tanpa menyertakan angka kode halaman Syamilah seperti \`[10101]\`. Jika ingin membedah bagian ayat lanjutannya, pengguna dapat menekan tombol "Lanjutkan Syarah".` : `2. **PENTING JIKA KITAB BERBENTUK NAZHAM / SYI'IR** (seperti Alfiyah, 'Imrithi, Tuhfatul Athfal, Jazariyyah, 'Aqidatul 'Awam, Jauharatut Tauhid, Nazhm al-Maqshud, As-Sullam, Jauhar al-Maknun, 'Uqud al-Juman, Baiquniyyah, dll.): Tampilkan setiap bait pada baris tersendiri dengan simbol pemisah **\` ۞ \`** tepat di antara **Syathr Awwal** (sisi kanan) dan **Syathr Tsani** (sisi kiri)!`}
-3. Tampilkan teks Arab tersebut dengan harakat lengkap (syakal tamm) di Bagian I.
-4. Sajikan terjemah bahasa Indonesia yang luwes dan akurat di Bagian II.
-5. Sajikan **Bagian III: Analisis Tarkib & I'rab Detail** secara lengkap untuk **seluruh lafadz dan kalimat** dari awal sampai akhir: wajib mencakup Tabel Shorof-I'rab DAN **Uraian *Al-I'rab al-Mufashshal* 100% dalam bahasa Arab klasik berharakat** per kata & kedudukan jumlahnya (jangan dihilangkan).
-6. Pada bagian **IV. Syarah & Penjelasan Detail Isi Fasal**, uraikan secara **SANGAT LENGKAP, MENDALAM, dan PANJANG** berdasarkan kitab syarah **${formData.syarahPilihan}** (sertakan tahqiq naskah & identitas kitab syarah, kupas kata kunci, rincian definisi/syarat/rukun/batasan lengkap, dalil, serta faedah penting dari hasyiyah). Jangan diringkas!`;
-        }
-
-        if (formData.inputMode === 'cari_fasal') {
-          return `Pengguna meminta Anda mengambil teks asli kitab kuning dari Maktabah Syamilah dan membedahnya secara mendalam:
-- Permintaan Kitab / Bab / Fasal: ${formData.permintaanFasal.trim()}
-- Fan Ilmu: ${formData.fanKitab}
-- Kitab Syarah Pendamping: ${formData.syarahPilihan || "Syarah Mu'tabar"}
-- Fokus Kedalaman Bedah: ${formData.tingkatBedah}
-${formData.catatanKhusus.trim() ? `- Fokus Penjelasan Tambahan: ${formData.catatanKhusus.trim()}` : ''}
-
-INSTRUKSI WAJIB VERIFIKASI SHOHIH & TARKIB AKURAT (TANPA MAKNA PEGON):
-1. Telusuri dan kutip teks Arab asli kitab tersebut EKSKLUSIF dari **Maktabah Syamilah (\`site:shamela.ws\`)** atau \`site:waqfeya.net\`. DILARANG KERAS mengambil materi dari blogspot, scribd, atau situs bebas lainnya! Jika berbentuk Nazham/Syi'ir, wajib pisahkan **Syathr Awwal** dan **Syathr Tsani** dengan simbol **\` ۞ \`** pada tiap bait.
-2. Tampilkan teks Arab tersebut dengan harakat lengkap (syakal tamm) di Bagian I.
-3. Sajikan terjemah bahasa Indonesia di Bagian II dan **Bagian III: Analisis Tarkib & I'rab Detail** untuk **seluruh kata dan kalimat** (tabel Shorof-I'rab + **uraian *I'rab al-Mufashshal* 100% dalam bahasa Arab klasik berharakat** lengkap dengan *ta'alluq* dan *mahall jumlah*, jangan dihilangkan).
-4. Pada bagian **IV. Syarah & Penjelasan Detail Isi Fasal**, tulis uraian syarah dari **${formData.syarahPilihan || "kitab syarah mu'tabar"}** secara **lengkap, terperinci, dan mendalam** mencakup tahqiq sumber, kupas istilah, rincian hukum/kaidah, dalil, dan catatan penting ulama.`;
-        }
-
-        return `Bedahlah teks kitab kuning berikut secara mendalam, akurat, dan sistematis (tanpa makna pegon):
-- Nama Kitab / Bab: ${formData.namaKitab || 'Kitab Turats'}
-- Fan Ilmu: ${formData.fanKitab}
-- Kitab Syarah Rujukan: ${formData.syarahPilihan || "Syarah Mu'tabar"}
-- Fokus Kedalaman Bedah: ${formData.tingkatBedah}
-${formData.catatanKhusus.trim() ? `- Pertanyaan / Fokus Penjelasan Detail: ${formData.catatanKhusus.trim()}` : ''}
-
-TEKS ARAB KITAB KUNING YANG DIBEDAH:
-"""
-${formData.teksArabGundul.trim()}
-"""
-
-Pastikan:
-1. Verifikasi redaksi dan harakat lengkap (syakal tamm) sesuai naskah asli Maktabah Syamilah (\`site:shamela.ws\`) di Bagian I (dilarang mengambil dari blogspot atau scribd). Jika berbentuk Nazham/Syi'ir, wajib pisahkan **Syathr Awwal** dan **Syathr Tsani** dengan simbol **\` ۞ \`** pada tiap bait.
-2. Sajikan terjemah Indonesia di Bagian II serta **Bagian III: Analisis Tarkib & I'rab Detail** secara menyeluruh untuk **semua kata dan kalimat** (tabel Shorof-I'rab + **uraian *I'rab al-Mufashshal* 100% dalam bahasa Arab klasik berharakat** per kata, *ta'alluq*, dan kedudukan jumlah, jangan dihilangkan).
-3. Sajikan **Bagian IV: Syarah & Penjelasan Detail Isi Fasal** yang **panjang, mendalam, dan merujuk lengkap pada ${formData.syarahPilihan || "kitab syarah mu'tabar"}**.`;
-      };
-
-      const handleGenerate = async () => {
-        if (formData.inputMode === 'teks' && !formData.teksArabGundul.trim()) {
-          setAiError("Silakan masukkan atau tempelkan teks Arab kitab kuning terlebih dahulu.");
-          return;
-        }
-        if (formData.inputMode === 'cari_fasal' && !formData.permintaanFasal.trim()) {
-          setAiError("Silakan tuliskan nama kitab dan fasal/bab yang ingin dibedah.");
-          return;
-        }
-        if (!isProUser && remainingFree <= 0) {
-          setShowUpgradeModal(true);
-          return;
-        }
-
-        const now = Date.now();
-        if (now - lastGenerateTime < 5000) {
-          setAiError("Mohon tunggu 5 detik sebelum membedah teks berikutnya untuk menjaga kestabilan sistem.");
-          return;
-        }
-
-        setLastGenerateTime(now);
-        setIsGenerating(true);
-        setAiError(null);
-        setIsEditMode(false);
-        setMobileTab('hasil');
-        if (window.innerWidth < 1024) {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-
-        if (abortControllerRef.current) {
-          abortControllerRef.current.abort();
-        }
-        const controller = new AbortController();
-        abortControllerRef.current = controller;
-
-        const resolvedTitle =
-          formData.inputMode === 'pilih_kitab'
-            ? `${formData.kitabPilihan} — ${formData.fasalPilihan} (Syarah: ${formData.syarahPilihan})`
-            : formData.inputMode === 'cari_fasal'
-              ? formData.permintaanFasal
-              : formData.namaKitab;
-
-        const snapshotData = {
-          ...formData,
-          namaKitab: resolvedTitle
-        };
-        const userPromptText = buildUserPrompt();
-
+      const handleSaveProxyUrl = (val) => {
+        const cleaned = val.trim();
+        setProxyUrl(cleaned);
         try {
-          const { text, sources } = await callGeminiBedahKitab(
-            userPromptText,
-            apiKey,
-            proxyUrl,
-            true,
-            controller.signal
-          );
-
-          const newDoc = {
-            id: Date.now().toString(),
-            createdAt: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-            data: snapshotData,
-            aiText: text,
-            sources: sources || [],
-            isLiveAI: true
-          };
-          setGeneratedContent(newDoc);
-          saveToHistory(newDoc);
-
-          if (!isProUser) {
-            const currentToday = getTodayDateString();
-            setDailyUsage(prev => {
-              const baseCount = prev.date === currentToday ? prev.count : 0;
-              const updated = { date: currentToday, count: baseCount + 1 };
-              try {
-                localStorage.setItem('bedahkitab_ai_daily_usage', JSON.stringify(updated));
-              } catch (e) {}
-              return updated;
-            });
+          if (cleaned) {
+            localStorage.setItem('bedahkitab_ai_proxy_url', cleaned);
+          } else {
+            localStorage.removeItem('bedahkitab_ai_proxy_url');
           }
-        } catch (error) {
-          setAiError(error.message || 'Terjadi kesalahan saat membedah teks kitab kuning.');
-        } finally {
-          setIsGenerating(false);
-          abortControllerRef.current = null;
+        } catch (e) {}
+      };
+
+      const handleSaveApiKey = (val) => {
+        const cleaned = val.trim();
+        setApiKey(cleaned);
+        try {
+          if (cleaned) {
+            localStorage.setItem('bedahkitab_ai_gemini_key', cleaned);
+          } else {
+            localStorage.removeItem('bedahkitab_ai_gemini_key');
+          }
+        } catch (e) {}
+      };
+
+      const handleLogin = (e) => {
+        e.preventDefault();
+        if (!loginForm.namaSantri.trim()) return;
+        const userData = {
+          nama: loginForm.namaSantri.trim(),
+          lembaga: loginForm.lembaga.trim() || 'Pesantren / Umum'
+        };
+        setUser(userData);
+        try {
+          localStorage.setItem('bedahkitab_ai_user', JSON.stringify(userData));
+          const updatedProfiles = [
+            userData,
+            ...recentProfiles.filter(p => !(p.nama === userData.nama && p.lembaga === userData.lembaga))
+          ].slice(0, 4);
+          setRecentProfiles(updatedProfiles);
+          localStorage.setItem('bedahkitab_ai_recent_profiles', JSON.stringify(updatedProfiles));
+        } catch (err) {}
+      };
+
+      const handleQuickLogin = (profile) => {
+        setUser(profile);
+        try {
+          localStorage.setItem('bedahkitab_ai_user', JSON.stringify(profile));
+        } catch (err) {}
+      };
+
+      const handleLogout = () => {
+        setUser(null);
+        try {
+          localStorage.removeItem('bedahkitab_ai_user');
+        } catch (err) {}
+      };
+
+      const handleActivateProCode = (e) => {
+        e.preventDefault();
+        const parsed = parseSubscriptionCode(proCodeInput);
+        if (parsed.valid) {
+          const newLicense = {
+            active: true,
+            planLabel: parsed.planLabel,
+            expiresAt: parsed.expiresAt
+          };
+          setProLicense(newLicense);
+          setProCodeError('');
+          setProCodeInput('');
+          setShowUpgradeModal(false);
+          try {
+            localStorage.setItem('bedahkitab_ai_pro_license', JSON.stringify(newLicense));
+          } catch (err) {}
+        } else {
+          setProCodeError('Kode aktivasi tidak valid. Hubungi Admin WhatsApp untuk mendapatkan kode resmi.');
         }
       };
 
@@ -2417,66 +2259,183 @@ Pastikan:
         setIsGenerating(false);
       };
 
-      const saveToHistory = (docItem) => {
-        setSavedHistory(prev => {
-          const updated = [docItem, ...prev].slice(0, 20);
+      const handleGenerate = async () => {
+        if (!isProUser && remainingFree <= 0) {
+          setShowUpgradeModal(true);
+          return;
+        }
+
+        if (formData.inputMode === 'teks' && !formData.teksArabGundul.trim()) {
+          setAiError('Silakan masukkan atau tempel teks Arab kitab kuning terlebih dahulu.');
+          setMobileTab('hasil');
+          return;
+        }
+        if (formData.inputMode === 'cari_fasal' && !formData.permintaanFasal.trim()) {
+          setAiError('Silakan ketik nama fasal atau bab kitab yang ingin dicari dan dibedah.');
+          setMobileTab('hasil');
+          return;
+        }
+        if (formData.inputMode === 'pilih_kitab' && !formData.fasalPilihan.trim()) {
+          setAiError('Silakan ketik atau pilih nama fasal / bab / nomor ayat pada kolom 3 terlebih dahulu.');
+          setMobileTab('hasil');
+          return;
+        }
+
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+
+        setIsGenerating(true);
+        setAiError('');
+        setIsEditMode(false);
+        setMobileTab('hasil');
+
+        let promptText = '';
+        if (formData.inputMode === 'pilih_kitab') {
+          promptText = `Tolong bedah kitab kuning berdasarkan katalog berikut:
+- Fan Keilmuan: ${formData.fanKitab}
+- Kitab Matan / Utama: ${activeKitabCatalog.nama}
+- Fasal / Bab / Ayat yang Diminta: ${formData.fasalPilihan}
+- Kitab Syarah / Hasyiyah Rujukan Utama: ${formData.syarahPilihan}
+- Fokus Kedalaman Bedah: ${formData.tingkatBedah}
+${formData.catatanKhusus ? `- Catatan / Pertanyaan Khusus: ${formData.catatanKhusus}` : ''}
+
+Tampilkan redaksi teks matan/ayat asli secara utuh berharakat lengkap (syakal tamm), terjemah Indonesia, tabel I'rab Shorof & Nahwu, uraian I'rab lengkap dalam bahasa Arab klasik berharakat, serta syarah dan tahqiq mendalam berdasarkan kitab syarah/hasyiyah di atas.`;
+        } else if (formData.inputMode === 'teks') {
+          promptText = `Tolong bedah teks kitab kuning berikut secara mendalam:
+- Fan Keilmuan: ${formData.fanKitab}
+- Nama Kitab / Konteks: ${formData.namaKitab || activeKitabCatalog.nama}
+- Kitab Syarah Rujukan: ${formData.syarahPilihan}
+- Fokus Kedalaman Bedah: ${formData.tingkatBedah}
+${formData.catatanKhusus ? `- Catatan / Pertanyaan Khusus: ${formData.catatanKhusus}` : ''}
+
+Teks Arab yang dibedah:
+${formData.teksArabGundul}`;
+        } else {
+          promptText = `Tolong carikan redaksi asli dan bedah secara mendalam fasal/bab kitab berikut:
+- Permintaan Fasal / Bab: ${formData.permintaanFasal}
+- Fan Keilmuan: ${formData.fanKitab}
+- Fokus Kedalaman Bedah: ${formData.tingkatBedah}
+${formData.catatanKhusus ? `- Catatan / Pertanyaan Khusus: ${formData.catatanKhusus}` : ''}`;
+        }
+
+        try {
+          const { text, sources } = await callGeminiBedahKitab(promptText, apiKey, proxyUrl, true, controller.signal);
+
+          const titleLabel =
+            formData.inputMode === 'pilih_kitab'
+              ? `${activeKitabCatalog.nama} — ${formData.fasalPilihan}`
+              : formData.inputMode === 'cari_fasal'
+                ? formData.permintaanFasal.slice(0, 65)
+                : formData.namaKitab || 'Teks Kitab Kuning';
+
+          const newItem = {
+            id: Date.now().toString(),
+            isLiveAI: true,
+            createdAt: new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }),
+            data: { ...formData, namaKitab: titleLabel },
+            sources: sources || [],
+            aiText: text
+          };
+
+          setGeneratedContent(newItem);
+
+          const updatedHistory = [newItem, ...savedHistory].slice(0, 25);
+          setSavedHistory(updatedHistory);
           try {
-            localStorage.setItem(`${getUserStorageKey(user)}_history`, JSON.stringify(updated));
+            localStorage.setItem('bedahkitab_ai_history', JSON.stringify(updatedHistory));
           } catch (e) {}
-          return updated;
+
+          if (!isProUser) {
+            const today = getTodayDateString();
+            const currentCount = dailyUsage.date === today ? dailyUsage.count : 0;
+            const nextUsage = { date: today, count: currentCount + 1 };
+            setDailyUsage(nextUsage);
+            try {
+              localStorage.setItem('bedahkitab_ai_daily_usage', JSON.stringify(nextUsage));
+            } catch (e) {}
+          }
+        } catch (err) {
+          setAiError(err.message || 'Terjadi kesalahan saat memproses bedah kitab.');
+        } finally {
+          setIsGenerating(false);
+          abortControllerRef.current = null;
+        }
+      };
+
+      const handleRefineDocument = async (e) => {
+        e.preventDefault();
+        if (!refinePrompt.trim() || !generatedContent?.aiText || isRefining) return;
+        setIsRefining(true);
+        setAiError('');
+        try {
+          const followUpPrompt = `Berdasarkan hasil bedah kitab sebelumnya di bawah ini, jawab pertanyaan/pendalaman berikut secara ilmiah, akurat, dan terstruktur tanpa mengulang seluruh dokumen dari awal:\n\nPERTANYAAN PENDALAMAN:\n${refinePrompt}\n\nKONTEKS BEDAH KITAB SEBELUMNYA:\n${generatedContent.aiText.slice(0, 6000)}`;
+          const { text } = await callGeminiBedahKitab(followUpPrompt, apiKey, proxyUrl, false);
+          const updatedText = `${generatedContent.aiText}\n\n---\n\n## Pendalaman Khusus: ${refinePrompt}\n\n${text}`;
+          handleUpdateCurrentContent(updatedText);
+          setRefinePrompt('');
+        } catch (err) {
+          setAiError(err.message || 'Gagal memperdalam pembahasan.');
+        } finally {
+          setIsRefining(false);
+        }
+      };
+
+      const handleContinueSyarah = async () => {
+        if (!generatedContent?.aiText || isContinuing) return;
+        setIsContinuing(true);
+        setAiError('');
+        try {
+          const lastChunk = generatedContent.aiText.slice(-2500);
+          const continuePrompt = `Lanjutkan secara langsung kelanjutan syarah, tahqiq, atau sisa I'rab yang belum selesai dari potongan akhir di bawah ini. Jangan mengulang dari awal, langsung sambung pembahasannya hingga tuntas:\n\nPOTONGAN AKHIR SEBELUMNYA:\n${lastChunk}`;
+          const { text } = await callGeminiBedahKitab(continuePrompt, apiKey, proxyUrl, false);
+          const updatedText = `${generatedContent.aiText}\n\n${text}`;
+          handleUpdateCurrentContent(updatedText);
+        } catch (err) {
+          setAiError(err.message || 'Gagal melanjutkan syarah.');
+        } finally {
+          setIsContinuing(false);
+        }
+      };
+
+      const handleUpdateCurrentContent = (newText) => {
+        setGeneratedContent(prev => ({ ...prev, aiText: newText }));
+        setSavedHistory(prev => {
+          const next = prev.map(item => (item.id === generatedContent.id ? { ...item, aiText: newText } : item));
+          try {
+            localStorage.setItem('bedahkitab_ai_history', JSON.stringify(next));
+          } catch (e) {}
+          return next;
         });
       };
 
       const handleDeleteHistory = (id) => {
-        setSavedHistory(prev => {
-          const updated = prev.filter(item => item.id !== id);
-          try {
-            localStorage.setItem(`${getUserStorageKey(user)}_history`, JSON.stringify(updated));
-          } catch (e) {}
-          return updated;
-        });
+        const next = savedHistory.filter(item => item.id !== id);
+        setSavedHistory(next);
+        try {
+          localStorage.setItem('bedahkitab_ai_history', JSON.stringify(next));
+        } catch (e) {}
       };
 
       const handleClearAllHistory = () => {
         setSavedHistory([]);
         try {
-          localStorage.removeItem(`${getUserStorageKey(user)}_history`);
+          localStorage.removeItem('bedahkitab_ai_history');
         } catch (e) {}
-      };
-
-      const handleUpdateCurrentContent = (newAiText) => {
-        setGeneratedContent(prev => {
-          if (!prev) return prev;
-          const updatedDoc = { ...prev, aiText: newAiText };
-          if (updatedDoc.id) {
-            setSavedHistory(hist => {
-              const nextHist = hist.map(item => (item.id === updatedDoc.id ? updatedDoc : item));
-              try {
-                localStorage.setItem(`${getUserStorageKey(user)}_history`, JSON.stringify(nextHist));
-              } catch (e) {}
-              return nextHist;
-            });
-          }
-          return updatedDoc;
-        });
       };
 
       const handleExportHistoryBackup = () => {
         if (savedHistory.length === 0) return;
-        const backupPayload = {
-          app: 'BedahKitab AI',
-          exportedAt: new Date().toISOString(),
-          user: user?.nama || 'Santri',
-          history: savedHistory
-        };
-        const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
+        const blob = new Blob([JSON.stringify(savedHistory, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `Backup_Riwayat_BedahKitab_${getTodayDateString()}.json`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Backup_BedahKitab_AI_${getTodayDateString()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
         URL.revokeObjectURL(url);
       };
 
@@ -2486,317 +2445,127 @@ Pastikan:
         const reader = new FileReader();
         reader.onload = (ev) => {
           try {
-            const parsed = JSON.parse(ev.target?.result || '{}');
-            const importedList = Array.isArray(parsed.history) ? parsed.history : Array.isArray(parsed) ? parsed : [];
-            if (importedList.length === 0) {
-              setHistoryImportMsg('File backup tidak berisi riwayat yang valid.');
-              return;
+            const parsed = JSON.parse(ev.target.result);
+            if (Array.isArray(parsed)) {
+              const merged = [...parsed, ...savedHistory].slice(0, 40);
+              setSavedHistory(merged);
+              localStorage.setItem('bedahkitab_ai_history', JSON.stringify(merged));
+              setHistoryImportMsg(`Berhasil memulihkan ${parsed.length} riwayat.`);
+              setTimeout(() => setHistoryImportMsg(''), 3000);
             }
-            setSavedHistory(prev => {
-              const existingIds = new Set(prev.map(i => i.id));
-              const merged = [...importedList.filter(i => i && i.id && !existingIds.has(i.id)), ...prev].slice(0, 30);
-              try {
-                localStorage.setItem(`${getUserStorageKey(user)}_history`, JSON.stringify(merged));
-              } catch (err) {}
-              return merged;
-            });
-            setHistoryImportMsg(`Berhasil memulihkan ${importedList.length} riwayat muthola'ah.`);
-            setTimeout(() => setHistoryImportMsg(''), 3500);
           } catch (err) {
-            setHistoryImportMsg('Gagal membaca file JSON backup.');
+            setHistoryImportMsg('Format file JSON tidak valid.');
           }
         };
         reader.readAsText(file);
         e.target.value = '';
       };
 
-      const handleRefineDocument = async (e) => {
-        e.preventDefault();
-        if (!refinePrompt.trim() || !generatedContent?.aiText || isRefining) return;
-        if (!isProUser) {
-          setShowUpgradeModal(true);
-          return;
-        }
-
-        setIsRefining(true);
-        setAiError(null);
-
-        const refinementPrompt = `Berikut adalah hasil bedah kitab kuning & syarah detail yang telah disusun sebelumnya:
-
-${generatedContent.aiText}
-
----
-PERTANYAAN / INSTRUKSI TAMBAHAN DARI SANTRI / MU'ALLIM:
-"${refinePrompt.trim()}"
-
-Tugas Anda: Perbarui dan sempurnakan hasil bedah kitab di atas sesuai instruksi tersebut (tanpa makna pegon). Pastikan teks Arab berharakat lengkap berada di dalam blockquote (> ) agar rata kanan (RTL).`;
-
-        try {
-          const { text, sources } = await callGeminiBedahKitab(refinementPrompt, apiKey, proxyUrl, true);
-          setGeneratedContent(prev => {
-            const updatedDoc = {
-              ...prev,
-              aiText: text,
-              sources: sources?.length ? sources : prev.sources,
-              isLiveAI: true
-            };
-            if (updatedDoc.id) {
-              setSavedHistory(hist => {
-                const nextHist = hist.map(item => (item.id === updatedDoc.id ? updatedDoc : item));
-                try {
-                  localStorage.setItem(`${getUserStorageKey(user)}_history`, JSON.stringify(nextHist));
-                } catch (err) {}
-                return nextHist;
-              });
-            }
-            return updatedDoc;
-          });
-          setRefinePrompt('');
-        } catch (error) {
-          setAiError(error.message || 'Gagal memperdalam bedah kitab.');
-        } finally {
-          setIsRefining(false);
-        }
-      };
-
-      const handleContinueSyarah = async () => {
-        if (!generatedContent?.aiText || isContinuing || isRefining) return;
-        if (!isProUser) {
-          setShowUpgradeModal(true);
-          return;
-        }
-
-        setIsContinuing(true);
-        setAiError(null);
-
-        const continuePrompt = `Berikut adalah teks bedah kitab kuning & syarah yang baru selesai sebagian (atau terpotong di tengah pembahasan):
-
-${generatedContent.aiText}
-
----
-TUGAS LANJUTAN (SAMBUNG SYARAH):
-Lanjutkan secara langsung dari kalimat terakhir di atas hingga seluruh pembahasan (mulai dari kelengkapan I'rab bahasa Arab klasik pada Bagian III hingga 5 sub-bagian syarah & hasyiyah mendalam pada Bagian IV) tuntas 100%!
-ATURAN KETAT:
-1. JANGAN mengulang judul atau paragraf yang sudah ditulis di atas; langsung sambung kalimat berikutnya secara mulus.
-2. Tetap gunakan format Markdown yang sama (kutipan Arab di dalam \`> \`, daftar bernomor bahasa Arab berharakat untuk I'rab detail, dan penjelasan syarah mendalam).
-3. Jangan menyertakan makna pegon.`;
-
-        try {
-          const { text, sources } = await callGeminiBedahKitab(continuePrompt, apiKey, proxyUrl, true);
-          const mergedText = `${generatedContent.aiText.trim()}\n\n${text.trim()}`;
-          setGeneratedContent(prev => {
-            const existingUris = new Set((prev.sources || []).map(s => s.uri));
-            const extraSources = (sources || []).filter(s => !existingUris.has(s.uri));
-            const updatedDoc = {
-              ...prev,
-              aiText: mergedText,
-              sources: [...(prev.sources || []), ...extraSources],
-              isLiveAI: true
-            };
-            if (updatedDoc.id) {
-              setSavedHistory(hist => {
-                const nextHist = hist.map(item => (item.id === updatedDoc.id ? updatedDoc : item));
-                try {
-                  localStorage.setItem(`${getUserStorageKey(user)}_history`, JSON.stringify(nextHist));
-                } catch (err) {}
-                return nextHist;
-              });
-            }
-            return updatedDoc;
-          });
-        } catch (error) {
-          setAiError(error.message || 'Gagal melanjutkan syarah kitab.');
-        } finally {
-          setIsContinuing(false);
-        }
-      };
-
-      const handleShareWhatsApp = () => {
-        if (!generatedContent?.aiText) return;
-        const title = generatedContent.data?.namaKitab || 'Bedah Kitab Kuning';
-        const cleanSummary = generatedContent.aiText
-          .replace(/\*\*(.*?)\*\*/g, '*$1*')
-          .replace(/^##\s+/gm, '*')
-          .replace(/^###\s+/gm, '*')
-          .replace(/^>\s+/gm, '')
-          .slice(0, 1400);
-        const waText = `📚 *${title}*\n_(BedahKitab AI — Tarkib & Syarah Turats)_\n\n${cleanSummary}\n\n..._Dibedah menggunakan BedahKitab AI_`;
-        window.open(`https://wa.me/?text=${encodeURIComponent(waText)}`, '_blank', 'noopener,noreferrer');
-      };
-
-      const fallbackCopyText = (textToCopy, onSuccess) => {
+      const fallbackCopyText = (textToCopy, onSuccess, successLabel = 'Teks berhasil disalin ke clipboard.') => {
+        if (!textToCopy) return;
         try {
           const textArea = document.createElement('textarea');
           textArea.value = textToCopy;
+          textArea.setAttribute('readonly', '');
           textArea.style.position = 'fixed';
-          textArea.style.opacity = '0';
+          textArea.style.top = '-9999px';
+          textArea.style.left = '-9999px';
           document.body.appendChild(textArea);
-          textArea.focus();
           textArea.select();
-          document.execCommand('copy');
+          textArea.setSelectionRange(0, textToCopy.length);
+          const ok = document.execCommand('copy');
           document.body.removeChild(textArea);
-          onSuccess();
-        } catch (err) {}
-      };
-
-      const handleCopyDocument = () => {
-        if (!generatedContent?.aiText) return;
-        fallbackCopyText(generatedContent.aiText, () => {
-          setCopiedDoc(true);
-          setTimeout(() => setCopiedDoc(false), 2500);
-        });
+          if (ok && onSuccess) {
+            onSuccess();
+            triggerToast(successLabel);
+          }
+        } catch (err) {
+          triggerToast('Gagal menyalin teks.');
+        }
       };
 
       const handleCopyArabicOnly = () => {
         if (!generatedContent?.aiText) return;
-        const arabicLines = generatedContent.aiText
+        const arabicBlocks = generatedContent.aiText
           .split('\n')
-          .filter(l => l.trim().startsWith('>'))
-          .map(l => sanitizeArabicLine(l.replace(/^>\s?/, '').trim()))
-          .filter(l => /[\u0600-\u06FF]/.test(l))
-          .join('\n');
-        if (!arabicLines) return;
-        fallbackCopyText(arabicLines, () => {
-          setCopiedArabicOnly(true);
-          setTimeout(() => setCopiedArabicOnly(false), 2500);
-        });
+          .filter(line => line.trim().startsWith('>'))
+          .map(line => sanitizeArabicLine(line.replace(/^>\s?/, '').replace(/\*/g, '')))
+          .filter(line => /[\u0600-\u06FF]/.test(line));
+        const textToCopy = arabicBlocks.length > 0 ? arabicBlocks.join('\n') : generatedContent.aiText;
+        fallbackCopyText(
+          textToCopy,
+          () => {
+            setCopiedArabicOnly(true);
+            setTimeout(() => setCopiedArabicOnly(false), 2000);
+          },
+          'Teks Arab berhasil disalin.'
+        );
       };
 
-      // ============================================================================
-      // EKSPOR WORD (.DOC) BERSIH TANPA KOP SURAT & PENGESAHAN
-      // ============================================================================
+      const handleCopyDocument = () => {
+        if (!generatedContent?.aiText) return;
+        fallbackCopyText(
+          generatedContent.aiText,
+          () => {
+            setCopiedDoc(true);
+            setTimeout(() => setCopiedDoc(false), 2000);
+          },
+          'Seluruh hasil bedah kitab berhasil disalin.'
+        );
+      };
+
+      const handleShareWhatsApp = () => {
+        if (!generatedContent?.aiText) return;
+        const title = generatedContent.data?.namaKitab || 'BedahKitab AI';
+        const snippet = generatedContent.aiText.slice(0, 1200);
+        const waText = `*${title}*\n_(Disusun via BedahKitab AI)_\n\n${snippet}...\n\nSelengkapnya di BedahKitab AI`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(waText)}`, '_blank', 'noreferrer');
+      };
+
       const handleDownloadWord = () => {
-        if (!isProUser) {
-          setShowUpgradeModal(true);
-          return;
-        }
-        const docEl = document.getElementById('document-preview-area');
-        if (!docEl) return;
-
-        const clone = docEl.cloneNode(true);
-        clone.querySelectorAll('.mobile-only-irab-cards').forEach(el => el.remove());
-
-        // Konversi baris bait Nazham (Syathr Awwal ۞ Syathr Tsani) menjadi tabel 3 kolom RTL agar tetap sejajar di MS Word
-        clone.querySelectorAll('[data-nazham-row="true"]').forEach(rowEl => {
-          const cols = rowEl.querySelectorAll(':scope > div');
-          if (cols.length === 3) {
+        const previewEl = document.getElementById('document-preview-area');
+        if (!previewEl) return;
+        const clone = previewEl.cloneNode(true);
+        clone.querySelectorAll('button').forEach(btn => btn.remove());
+        clone.querySelectorAll('[data-nazham-row="true"]').forEach(row => {
+          const cells = row.querySelectorAll('div');
+          if (cells.length === 3) {
             const tbl = document.createElement('table');
-            tbl.setAttribute('data-nazham-table', 'true');
             tbl.setAttribute('dir', 'rtl');
-            tbl.setAttribute('style', 'width:100%; border-collapse:collapse; border:none; margin:4pt 0; direction:rtl;');
-            const tr = document.createElement('tr');
-
-            const tdRight = document.createElement('td');
-            tdRight.setAttribute('style', 'width:46%; border:none; padding:3pt 6pt; text-align:center; font-family:"Traditional Arabic","Amiri",serif; font-size:16pt; line-height:1.9; color:#000000;');
-            tdRight.textContent = cols[0].textContent;
-
-            const tdMid = document.createElement('td');
-            tdMid.setAttribute('style', 'width:8%; border:none; padding:3pt 2pt; text-align:center; font-family:"Traditional Arabic","Amiri",serif; font-size:14pt; color:#b45309;');
-            tdMid.textContent = '۞';
-
-            const tdLeft = document.createElement('td');
-            tdLeft.setAttribute('style', 'width:46%; border:none; padding:3pt 6pt; text-align:center; font-family:"Traditional Arabic","Amiri",serif; font-size:16pt; line-height:1.9; color:#000000;');
-            tdLeft.textContent = cols[2].textContent;
-
-            tr.appendChild(tdRight);
-            tr.appendChild(tdMid);
-            tr.appendChild(tdLeft);
-            tbl.appendChild(tr);
-            rowEl.replaceWith(tbl);
+            tbl.style.width = '100%';
+            tbl.style.borderCollapse = 'collapse';
+            tbl.style.marginBottom = '6pt';
+            tbl.innerHTML = `<tr>
+              <td style="width:46%;text-align:center;font-family:'Traditional Arabic',Amiri,serif;font-size:18pt;border:none;">${cells[0].innerHTML}</td>
+              <td style="width:8%;text-align:center;font-size:14pt;color:#b45309;border:none;">۞</td>
+              <td style="width:46%;text-align:center;font-family:'Traditional Arabic',Amiri,serif;font-size:18pt;border:none;">${cells[2].innerHTML}</td>
+            </tr>`;
+            row.replaceWith(tbl);
           }
         });
 
-        clone.querySelectorAll('*').forEach(el => {
-          el.removeAttribute('class');
-        });
+        const docTitle = (generatedContent?.data?.namaKitab || 'Bedah_Kitab_Kuning').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '_');
+        const htmlContent = `<!DOCTYPE html>
+<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+<head><meta charset='utf-8'><title>${docTitle}</title>
+<style>
+  body { font-family: Calibri, Arial, sans-serif; font-size: 11pt; line-height: 1.6; color: #111; }
+  h2 { background: #eef2ff; color: #1e1b4b; padding: 6pt 10pt; border-left: 4pt solid #1e1b4b; font-size: 12pt; margin-top: 14pt; }
+  h3 { color: #1e1b4b; font-size: 11pt; margin-top: 10pt; }
+  blockquote { background: #f8fafc; border-right: 4pt solid #1e1b4b; padding: 10pt 14pt; margin: 8pt 0; }
+  .font-arabic, [dir="rtl"] { font-family: 'Traditional Arabic', 'Amiri', serif; font-size: 18pt; line-height: 2.1; direction: rtl; text-align: right; }
+  table { width: 100%; border-collapse: collapse; margin: 10pt 0; font-size: 10pt; }
+  th { background: #1e1b4b; color: #fef3c7; padding: 6pt; border: 1pt solid #cbd5e1; text-align: left; }
+  td { padding: 6pt; border: 1pt solid #cbd5e1; vertical-align: top; }
+</style>
+</head>
+<body>${clone.innerHTML}</body></html>`;
 
-        clone.querySelectorAll('table').forEach(tbl => {
-          if (tbl.getAttribute('data-nazham-table') === 'true') return;
-          tbl.setAttribute('border', '1');
-          tbl.setAttribute('cellpadding', '6');
-          tbl.setAttribute('cellspacing', '0');
-          tbl.setAttribute('style', 'width:100%; border-collapse:collapse; border:1px solid #1e293b; margin-top:8pt; margin-bottom:14pt; font-size:10.5pt;');
-          tbl.querySelectorAll('th').forEach(th => {
-            th.setAttribute('style', 'border:1px solid #1e293b; padding:6pt 8pt; background-color:#eef2ff; font-weight:bold; color:#1e1b4b; text-align:left;');
-          });
-          tbl.querySelectorAll('td').forEach(td => {
-            if (td.getAttribute('dir') === 'rtl') {
-              td.setAttribute('style', 'border:1px solid #1e293b; padding:6pt 8pt; direction:rtl; text-align:right; font-family:"Traditional Arabic","Amiri",serif; font-size:15pt; font-weight:bold; background-color:#f8fafc; color:#000000;');
-            } else {
-              td.setAttribute('style', 'border:1px solid #1e293b; padding:5pt 8pt; text-align:left; vertical-align:top; color:#111827;');
-            }
-          });
-        });
-
-        clone.querySelectorAll('h2').forEach(h2 => {
-          h2.setAttribute('style', 'font-size:11.5pt; font-weight:bold; text-transform:uppercase; background-color:#eef2ff; padding:6pt 8pt; border-left:4px solid #1e3a8a; margin-top:16pt; margin-bottom:8pt; color:#1e1b4b; page-break-after:avoid;');
-        });
-        clone.querySelectorAll('h3').forEach(h3 => {
-          h3.setAttribute('style', 'font-size:11.5pt; font-weight:bold; margin-top:12pt; margin-bottom:5pt; color:#0f172a; page-break-after:avoid;');
-        });
-        clone.querySelectorAll('p').forEach(p => {
-          if (p.closest('table')) return;
-          if (p.getAttribute('dir') === 'rtl') {
-            p.setAttribute('style', 'direction:rtl; text-align:right; font-family:"Traditional Arabic","Amiri","Times New Roman",serif; font-size:17pt; line-height:2.1; background-color:#f4f6ff; border-right:3px solid #1e3a8a; padding:8pt 12pt; margin:10pt 0;');
-          } else {
-            p.setAttribute('style', 'margin-top:0; margin-bottom:7pt; line-height:1.55; text-align:justify; font-size:11.5pt;');
-          }
-        });
-        clone.querySelectorAll('blockquote').forEach(bq => {
-          if (bq.getAttribute('dir') === 'rtl') {
-            bq.setAttribute('style', 'direction:rtl; text-align:right; font-family:"Traditional Arabic","Amiri","Times New Roman",serif; font-size:17pt; line-height:2.1; background-color:#f4f6ff; border-right:3px solid #1e3a8a; padding:8pt 12pt; margin:10pt 0;');
-          } else {
-            bq.setAttribute('style', 'background-color:#fffbeb; border-left:3px solid #d97706; padding:6pt 10pt; margin:8pt 0; font-size:11.5pt;');
-          }
-        });
-        clone.querySelectorAll('ul').forEach(ul => {
-          if (ul.getAttribute('dir') === 'rtl') {
-            ul.setAttribute('style', 'direction:rtl; text-align:right; font-family:"Traditional Arabic","Amiri",serif; font-size:15pt; margin-top:6pt; margin-bottom:10pt; padding-right:20pt; list-style-type:disc;');
-          } else {
-            ul.setAttribute('style', 'margin-top:4pt; margin-bottom:10pt; padding-left:20pt; list-style-type:disc;');
-          }
-        });
-        clone.querySelectorAll('ol').forEach(ol => {
-          if (ol.getAttribute('dir') === 'rtl') {
-            ol.setAttribute('style', 'direction:rtl; text-align:right; font-family:"Traditional Arabic","Amiri",serif; font-size:15pt; margin-top:6pt; margin-bottom:10pt; padding-right:22pt; list-style-type:decimal;');
-          } else {
-            ol.setAttribute('style', 'margin-top:4pt; margin-bottom:10pt; padding-left:20pt; list-style-type:decimal;');
-          }
-        });
-        clone.querySelectorAll('li').forEach(li => {
-          if (li.getAttribute('dir') === 'rtl') {
-            li.setAttribute('style', 'direction:rtl; text-align:right; font-family:"Traditional Arabic","Amiri",serif; font-size:15pt; margin-bottom:5pt; line-height:1.95;');
-          } else {
-            li.setAttribute('style', 'margin-bottom:3pt; line-height:1.5; font-size:11.5pt; text-align:justify;');
-          }
-        });
-
-        const docTitle = generatedContent?.data?.namaKitab || 'Bedah_Kitab_Kuning';
-        const safeFilename = docTitle.replace(/[^a-zA-Z0-9\s-]/g, '').trim().replace(/\s+/g, '_').slice(0, 50) || 'Bedah_Kitab';
-
-        const wordHtml = `
-          <html xmlns:o="urn:schemas-microsoft-com:office:office"
-                xmlns:w="urn:schemas-microsoft-com:office:word"
-                xmlns="http://www.w3.org/TR/REC-html40">
-          <head>
-            <meta charset="utf-8" />
-            <title>${docTitle}</title>
-            <style>
-              @page { size: A4; margin: 2cm; }
-              body { font-family: 'Times New Roman', Georgia, serif; font-size: 11.5pt; line-height: 1.55; color: #111827; }
-            </style>
-          </head>
-          <body>
-            ${clone.innerHTML}
-          </body>
-          </html>
-        `;
-
-        const blob = new Blob(['\ufeff', wordHtml], { type: 'application/msword' });
+        const blob = new Blob(['\ufeff', htmlContent], { type: 'application/msword' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `${safeFilename}.doc`;
+        link.download = `${docTitle}.doc`;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -2804,121 +2573,93 @@ ATURAN KETAT:
       };
 
       // ============================================================================
-      // HALAMAN GERBANG MASUK MAKTABAH
+      // GERBANG LOGIN MAKTABAH
       // ============================================================================
       if (!user) {
         return (
-          <div className="min-h-screen maktabah-hero-bg flex flex-col justify-between p-4 sm:p-8 text-slate-100 relative overflow-hidden">
-            <div className="w-full max-w-md mx-auto my-auto relative z-10">
-              <div className="rounded-3xl bg-[#fcfaf4] text-slate-900 shadow-2xl border border-amber-400/35 overflow-hidden">
-                <div className="bg-gradient-to-br from-indigo-950 via-blue-950 to-slate-950 px-6 pt-7 pb-6 text-center border-b border-amber-400/25">
-                  <div className="flex justify-center mb-3">
-                    <MaktabahBookEmblem />
-                  </div>
-                  <span className="inline-block text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-white/10 px-3 py-1 rounded-full mb-2 border border-amber-400/25">
-                    Maktabah Turats Digital • 12 Fan Ilmu
+          <div className="min-h-screen maktabah-hero-bg flex items-center justify-center p-4 text-slate-100">
+            <div className="max-w-md w-full bg-slate-900/90 backdrop-blur-md border border-amber-400/25 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
+              <div className="flex flex-col items-center text-center space-y-3">
+                <MaktabahBookEmblem />
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                    Maktabah 12 Fan Ilmu Turats
                   </span>
-                  <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-white mt-2 tracking-tight">
                     BedahKitab AI
                   </h1>
-                  <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-                    Asisten muthola'ah kitab kuning: harakat lengkap, terjemah akurat, tabel <em>I'rab</em> Nahwu-Shorof, &amp; syarah kitab mu'tabar.
+                  <p className="text-xs sm:text-sm text-slate-300 mt-1 leading-relaxed">
+                    Asisten Muthola'ah Kitab Kuning: Harakat Lengkap, Terjemah Indonesia, Tarkib I'rab Nahwu-Shorof &amp; Syarah Mu'tabar.
                   </p>
                 </div>
-
-                <div className="p-6 sm:p-7 space-y-5">
-                  {recentProfiles.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Lanjutkan Sesi Muthola'ah
-                      </p>
-                      <div className="space-y-1.5">
-                        {recentProfiles.map((prof, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => startUserSession(prof, true)}
-                            className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#f3ecdb] hover:bg-indigo-900 hover:text-white border border-amber-800/15 transition-colors text-left group cursor-pointer"
-                          >
-                            <div className="min-w-0 pr-2">
-                              <p className="text-xs sm:text-sm font-bold truncate">{prof.nama}</p>
-                              <p className="text-[11px] text-slate-500 group-hover:text-amber-200 truncate">{prof.lembaga}</p>
-                            </div>
-                            <Icon name="arrow-right" className="w-3.5 h-3.5 text-indigo-800 group-hover:text-amber-300 shrink-0" />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <form onSubmit={handleLoginSubmit} className="space-y-3.5">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-800 mb-1">
-                        Nama Santri / Ustadz
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={loginForm.namaSantri}
-                        onChange={(e) => setLoginForm({ ...loginForm, namaSantri: e.target.value })}
-                        placeholder="Masukkan nama lengkap Anda..."
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-800 mb-1">
-                        Pesantren / Madrasah <span className="text-slate-400 font-normal">(Opsional)</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={loginForm.lembaga}
-                        onChange={(e) => setLoginForm({ ...loginForm, lembaga: e.target.value })}
-                        placeholder="Masukkan nama pesantren / madrasah..."
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:border-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-900 via-blue-900 to-slate-900 hover:from-indigo-950 hover:to-slate-950 text-amber-200 font-bold text-sm shadow-md border border-amber-400/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
-                    >
-                      <span>Buka Maktabah &amp; Muthola'ah</span>
-                      <Icon name="arrow-right" className="w-4 h-4 text-amber-300" />
-                    </button>
-                  </form>
-
-                  <div className="relative flex py-0.5 items-center">
-                    <div className="flex-grow border-t border-slate-200"></div>
-                    <span className="shrink mx-3 text-[11px] font-medium text-slate-400">atau</span>
-                    <div className="flex-grow border-t border-slate-200"></div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleGuestLogin}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#f3ecdb] hover:bg-[#e8dec5] border border-amber-800/15 text-slate-800 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <Icon name="user-check" className="w-4 h-4 text-indigo-800" />
-                    <span>Masuk Cepat (Mode Tamu)</span>
-                  </button>
-                </div>
               </div>
-            </div>
 
-            <footer className="relative z-10 text-center text-xs text-slate-400 pt-5">
-              &copy; {new Date().getFullYear()} <strong className="text-amber-300">Cecep Dendi Hardiana</strong> • Maktabah Turats Digital
-            </footer>
+              {recentProfiles.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-amber-300/90 uppercase tracking-wider">
+                    Lanjutkan Sesi Sebelumnya:
+                  </p>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {recentProfiles.map((prof, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleQuickLogin(prof)}
+                        className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-800/90 hover:bg-indigo-950 border border-slate-700 hover:border-amber-400/40 text-left transition-all cursor-pointer"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-white">{prof.nama}</p>
+                          <p className="text-[11px] text-slate-400">{prof.lembaga}</p>
+                        </div>
+                        <Icon name="arrow-right" className="w-4 h-4 text-amber-300" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleLogin} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-amber-200 mb-1">
+                    Nama Santri / Ustadz
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={loginForm.namaSantri}
+                    onChange={(e) => setLoginForm({ ...loginForm, namaSantri: e.target.value })}
+                    placeholder="Masukkan nama lengkap Anda..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-800/90 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-amber-200 mb-1">
+                    Pesantren / Madrasah <span className="font-normal text-slate-400">(Opsional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={loginForm.lembaga}
+                    onChange={(e) => setLoginForm({ ...loginForm, lembaga: e.target.value })}
+                    placeholder="Masukkan nama pesantren / madrasah..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-800/90 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-sm shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Icon name="book-open" className="w-4 h-4" />
+                  <span>Masuk ke Maktabah</span>
+                </button>
+              </form>
+            </div>
           </div>
         );
       }
 
-      // ============================================================================
-      // HALAMAN UTAMA APLIKASI BEDAHKITAB AI
-      // ============================================================================
       return (
         <div
-          className={`min-h-screen flex flex-col font-sans max-w-full overflow-x-hidden pb-24 lg:pb-0 transition-colors duration-300 ${
+          className={`min-h-screen flex flex-col pb-16 lg:pb-0 transition-colors duration-300 ${
             isNight ? 'theme-night-bg text-slate-100' : 'theme-day-bg text-slate-800'
           }`}
         >
@@ -2928,6 +2669,13 @@ ATURAN KETAT:
               isNight ? 'bg-[#121a29]/95 border-slate-800' : 'bg-[#fdfbf6]/95 border-amber-900/15'
             }`}
           >
+            {/* NOTIFIKASI TOAST PENYALINAN */}
+            {toastNotification && (
+              <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-indigo-950 text-amber-200 border border-amber-400/40 shadow-xl text-xs font-semibold flex items-center gap-2">
+                <Icon name="check-circle-2" className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{toastNotification}</span>
+              </div>
+            )}
             <div className="max-w-7xl mx-auto px-3 sm:px-6 h-13 sm:h-16 py-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-indigo-900 to-slate-900 text-amber-300 border border-amber-400/35 flex items-center justify-center shadow-xs shrink-0">
@@ -3791,523 +3539,482 @@ ATURAN KETAT:
                     <select
                       value={formData.tingkatBedah}
                       onChange={(e) => setFormData({ ...formData, tingkatBedah: e.target.value })}
-                      className={`w-full rounded-xl border px-3 py-2.5 text-xs sm:text-sm focus:outline-none ${
+                      className={`w-full rounded-xl border px-3 py-2.5 text-xs focus:outline-none ${
                         isNight
                           ? 'border-slate-700 bg-[#0f1622] text-slate-100 focus:border-amber-400'
                           : 'border-amber-900/20 bg-[#f8f5ec] text-slate-900 focus:border-indigo-700'
                       }`}
                     >
-                      {TINGKAT_BEDAH_LIST.map(t => <option key={t} value={t}>{t}</option>)}
+                      {TINGKAT_BEDAH_LIST.map(tingkat => (
+                        <option key={tingkat} value={tingkat}>{tingkat}</option>
+                      ))}
                     </select>
                   </div>
 
                   <div>
-                    <label className={`block text-xs font-semibold mb-1 ${isNight ? 'text-amber-300' : 'text-indigo-950'}`}>
-                      Fokus Pembahasan / Pertanyaan Khusus <span className={`font-normal ${isNight ? 'text-slate-500' : 'text-slate-400'}`}>(Opsional)</span>
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className={`block text-xs font-semibold ${isNight ? 'text-amber-300' : 'text-indigo-950'}`}>
+                        Catatan / Pertanyaan Khusus <span className={`font-normal ${isNight ? 'text-slate-500' : 'text-slate-400'}`}>(Opsional)</span>
+                      </label>
+                      {formData.catatanKhusus && (
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, catatanKhusus: '' })}
+                          className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                        >
+                          Hapus
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       rows={2}
                       value={formData.catatanKhusus}
                       onChange={(e) => setFormData({ ...formData, catatanKhusus: e.target.value })}
-                      className={`w-full rounded-xl border px-3.5 py-2 text-xs sm:text-sm focus:outline-none leading-relaxed transition-all ${
+                      className={`w-full rounded-xl border px-3.5 py-2 text-xs focus:outline-none leading-relaxed transition-all ${
                         isNight
-                          ? 'border-slate-700 bg-[#0f1622] text-slate-100 focus:border-amber-400'
-                          : 'border-amber-900/20 bg-[#f8f5ec] text-slate-900 focus:bg-white focus:border-indigo-700'
+                          ? 'border-slate-700 bg-[#0f1622] text-slate-100 placeholder:text-slate-500 focus:border-amber-400'
+                          : 'border-amber-900/20 bg-[#f8f5ec] text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-indigo-700'
                       }`}
-                      placeholder="Contoh: Jelaskan rujukan dhamir dan ikhtilaf ulama dalam fasal ini..."
+                      placeholder="Contoh: Uraikan rukun, syarat, batasan, atau kedudukan i'rab kata tertentu..."
                     />
                   </div>
-                </div>
 
-                <div className="pt-1 flex items-center gap-2">
                   <button
                     onClick={handleGenerate}
                     disabled={isGenerating}
-                    className="flex-1 py-3.5 px-4 rounded-xl bg-gradient-to-r from-indigo-900 via-blue-900 to-slate-900 hover:from-indigo-950 hover:to-slate-950 disabled:opacity-60 text-amber-200 font-bold text-sm shadow-md border border-amber-400/35 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    className="w-full py-3.5 px-5 rounded-xl bg-gradient-to-r from-indigo-900 via-blue-900 to-slate-900 hover:from-indigo-950 hover:to-slate-950 disabled:opacity-60 text-amber-200 font-bold text-sm sm:text-base shadow-md border border-amber-400/30 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.99]"
                   >
                     {isGenerating ? (
                       <>
-                        <div className="w-4 h-4 border-2 border-amber-300/30 border-t-amber-300 rounded-full animate-spin" />
-                        <span>Membedah Kitab &amp; Syarah...</span>
+                        <Icon name="refresh-cw" className="w-4 h-4 animate-spin text-amber-300" />
+                        <span>Membedah Harakat, I'rab &amp; Syarah Detail...</span>
                       </>
                     ) : (
                       <>
                         <Icon name="sparkles" className="w-4 h-4 text-amber-300" />
-                        <span>Bedah Kitab &amp; Syarah Detail</span>
+                        <span>Bedah Kitab Kuning</span>
                       </>
                     )}
                   </button>
-                  {isGenerating && (
-                    <button
-                      type="button"
-                      onClick={handleCancelGenerate}
-                      className="py-3.5 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-md flex items-center justify-center gap-1 cursor-pointer shrink-0"
-                      title="Batalkan Proses Bedah Kitab"
-                    >
-                      <Icon name="square" className="w-3.5 h-3.5" />
-                      <span>Batal</span>
-                    </button>
-                  )}
                 </div>
-
-                {aiError && (
-                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
-                    {aiError}
-                  </div>
-                )}
               </section>
 
-              {/* PANEL KANAN — LEMBAR HASIL BEDAH KITAB */}
-              <section className={`${mobileTab === 'hasil' ? 'block' : 'hidden'} lg:block lg:col-span-7 space-y-4 min-w-0`}>
-                {!generatedContent && !isGenerating ? (
+              {/* PANEL KANAN — LEMBAR SYARAH & TARKIB */}
+              <section className={`${mobileTab === 'hasil' ? 'flex' : 'hidden'} lg:flex lg:col-span-7 flex-col min-w-0`}>
+                <div
+                  className={`rounded-2xl border shadow-sm flex-1 flex flex-col overflow-hidden transition-colors duration-300 ${
+                    isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
+                  }`}
+                >
                   <div
-                    className={`rounded-2xl border p-6 sm:p-10 text-center space-y-3 transition-colors duration-300 ${
-                      isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
+                    className={`px-3.5 sm:px-6 py-3 border-b flex items-center justify-between gap-2 ${
+                      isNight ? 'bg-[#182234] border-slate-800' : 'bg-[#f4eee0]/90 border-amber-900/15'
                     }`}
                   >
-                    <div
-                      className={`w-12 h-12 rounded-2xl border flex items-center justify-center mx-auto ${
-                        isNight
-                          ? 'bg-indigo-950 border-amber-400/30 text-amber-300'
-                          : 'bg-indigo-50 border-indigo-200 text-indigo-800'
-                      }`}
-                    >
-                      <Icon name="book-open-check" className="w-5 h-5" />
-                    </div>
-                    <h3 className={`font-bold text-base ${isNight ? 'text-white' : 'text-indigo-950'}`}>
-                      Lembar Muthola'ah &amp; Syarah Kitab Kuning
-                    </h3>
-                    <p className={`text-xs max-w-md mx-auto leading-relaxed ${isNight ? 'text-slate-400' : 'text-slate-500'}`}>
-                      Pilih kitab, fasal/bab, dan kitab syarah di panel Fihris Kitab atau tempelkan teks Arab gundul, lalu klik <strong>Bedah Kitab &amp; Syarah Detail</strong>.
-                    </p>
-                  </div>
-                ) : isGenerating ? (
-                  <div
-                    className={`rounded-2xl border p-8 sm:p-12 text-center space-y-4 transition-colors duration-300 ${
-                      isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
-                    }`}
-                  >
-                    <div
-                      className={`w-10 h-10 border-4 rounded-full animate-spin mx-auto ${
-                        isNight ? 'border-slate-700 border-t-amber-400' : 'border-indigo-200 border-t-indigo-800'
-                      }`}
-                    />
-                    <div className="space-y-1">
-                      <h3 className={`font-bold text-sm sm:text-base ${isNight ? 'text-white' : 'text-indigo-950'}`}>
-                        Menyusun Harakat, Tarkib Nahwu-Shorof &amp; Syarah Mu'tabar...
-                      </h3>
-                      <p className={`text-xs ${isNight ? 'text-slate-400' : 'text-slate-500'}`}>
-                        Memverifikasi redaksi matan shahih dan menguraikan syarah fasal secara rinci.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCancelGenerate}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600/15 hover:bg-red-600 text-red-500 hover:text-white text-xs font-bold border border-red-500/30 transition-colors cursor-pointer"
-                    >
-                      <Icon name="x" className="w-3.5 h-3.5" />
-                      <span>Batalkan Proses</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {/* TOOLBAR AKSI DOKUMEN & KONTROL BACA */}
-                    <div
-                      className={`rounded-2xl border p-3 shadow-xs space-y-2.5 transition-colors duration-300 ${
-                        isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                              isNight
-                                ? 'bg-indigo-950 text-amber-300 border-amber-400/30'
-                                : 'bg-indigo-50 text-indigo-900 border-indigo-200'
-                            }`}
-                          >
-                            <Icon name="check-circle-2" className="w-3 h-3" />
-                            <span>Syarah Mu'tabar</span>
-                          </span>
-
-                          {/* KONTROL UKURAN KHAT ARAB & MODE UJI BACA GUNDUL */}
-                          <div
-                            className={`inline-flex items-center rounded-xl border p-0.5 ${
-                              isNight ? 'bg-[#0f1622] border-slate-700' : 'bg-[#f4eee0] border-amber-900/15'
-                            }`}
-                            title="Atur ukuran khat Arab"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setArabicScale(s => Math.max(0.85, +(s - 0.1).toFixed(2)))}
-                              className={`px-2 py-1 text-[11px] font-bold rounded-lg cursor-pointer ${
-                                isNight ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-700 hover:bg-white'
-                              }`}
-                              title="Perkecil Khat Arab"
-                            >
-                              ض-
-                            </button>
-                            <span className={`px-1.5 text-[10px] font-mono ${isNight ? 'text-amber-300' : 'text-indigo-950'}`}>
-                              {Math.round(arabicScale * 100)}%
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setArabicScale(s => Math.min(1.55, +(s + 0.1).toFixed(2)))}
-                              className={`px-2 py-1 text-[11px] font-bold rounded-lg cursor-pointer ${
-                                isNight ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-700 hover:bg-white'
-                              }`}
-                              title="Perbesar Khat Arab"
-                            >
-                              ض+
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => setHideHarakat(!hideHarakat)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors cursor-pointer ${
-                              hideHarakat
-                                ? 'bg-amber-600 text-white border-amber-600'
-                                : isNight
-                                  ? 'bg-[#0f1622] border-slate-700 text-amber-300 hover:bg-slate-800'
-                                  : 'bg-[#f4eee0] border-amber-900/15 text-indigo-950 hover:bg-amber-100/70'
-                            }`}
-                            title="Sembunyikan harakat untuk melatih kemampuan membaca kitab gundul"
-                          >
-                            <Icon name={hideHarakat ? 'eye' : 'eye-off'} className="w-3 h-3" />
-                            <span>{hideHarakat ? 'Tampilkan Syakal' : 'Latihan Gundul'}</span>
-                          </button>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            onClick={() => setIsEditMode(!isEditMode)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                              isEditMode
-                                ? 'bg-indigo-800 text-amber-200 border-indigo-800'
-                                : isNight
-                                  ? 'bg-[#1a2538] border-slate-700 text-slate-200 hover:bg-slate-800'
-                                  : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
-                            }`}
-                          >
-                            <Icon name={isEditMode ? 'eye' : 'pencil'} className="w-3.5 h-3.5" />
-                            <span>{isEditMode ? 'Pratinjau' : 'Edit'}</span>
-                          </button>
-
-                          <button
-                            onClick={handleCopyArabicOnly}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                              isNight
-                                ? 'bg-[#1a2538] border-slate-700 text-amber-300 hover:bg-slate-800'
-                                : 'bg-white border-amber-900/20 text-indigo-950 hover:bg-amber-50'
-                            }`}
-                            title="Salin hanya teks Arab berharakat"
-                          >
-                            <Icon name="align-right" className="w-3.5 h-3.5" />
-                            <span>{copiedArabicOnly ? 'Arab Tersalin' : 'Salin Arab'}</span>
-                          </button>
-
-                          <button
-                            onClick={handleCopyDocument}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                              isNight
-                                ? 'bg-[#1a2538] border-slate-700 text-slate-200 hover:bg-slate-800'
-                                : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
-                            }`}
-                          >
-                            <Icon name="copy" className="w-3.5 h-3.5" />
-                            <span>{copiedDoc ? 'Tersalin' : 'Salin Semua'}</span>
-                          </button>
-
-                          <button
-                            onClick={handleShareWhatsApp}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
-                            title="Bagikan ringkasan hasil bedah ke WhatsApp"
-                          >
-                            <Icon name="share-2" className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">WA</span>
-                          </button>
-
-                          <button
-                            onClick={handleDownloadWord}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-900 hover:bg-indigo-950 text-amber-200 border border-amber-400/30 text-xs font-semibold cursor-pointer"
-                          >
-                            <Icon name="file-text" className="w-3.5 h-3.5 text-amber-300" />
-                            <span>{isProUser ? 'Word (.DOC)' : 'Word (Pro)'}</span>
-                          </button>
-
-                          <button
-                            onClick={() => {
-                              if (!isProUser) {
-                                setShowUpgradeModal(true);
-                                return;
-                              }
-                              window.print();
-                            }}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
-                              isNight
-                                ? 'bg-[#1a2538] border-slate-700 text-slate-200 hover:bg-slate-800'
-                                : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
-                            }`}
-                            title="Cetak atau Simpan sebagai PDF"
-                          >
-                            <Icon name="printer" className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">Cetak</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* AREA PRATINJAU / EDITOR LEMBAR KITAB KUNING */}
-                    {isEditMode ? (
-                      <div
-                        className={`rounded-2xl border p-4 shadow-sm space-y-2 ${
-                          isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
-                        }`}
-                      >
-                        <p className={`text-xs ${isNight ? 'text-slate-400' : 'text-slate-500'}`}>
-                          Sunting isi terjemah, harakat, atau syarah secara manual. Perubahan otomatis tersimpan ke riwayat:
-                        </p>
-                        <textarea
-                          rows={22}
-                          value={generatedContent.aiText}
-                          onChange={(e) => handleUpdateCurrentContent(e.target.value)}
-                          className={`w-full rounded-xl border p-4 text-xs sm:text-sm font-mono focus:outline-none leading-relaxed ${
-                            isNight
-                              ? 'border-slate-700 bg-[#0f1622] text-slate-100 focus:border-amber-400'
-                              : 'border-amber-900/20 bg-white text-slate-800 focus:border-indigo-700'
-                          }`}
-                        />
-                      </div>
-                    ) : (
-                      <div
-                        id="document-preview-area"
-                        className={`rounded-2xl border px-4 py-5 sm:px-9 sm:py-8 shadow-sm transition-colors duration-300 ${
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setMobileTab('input')}
+                        className={`lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
                           isNight
-                            ? 'bg-[#131b29] border-slate-800 text-slate-100'
-                            : 'bg-[#fdfbf6] border-amber-900/20 text-slate-900'
+                            ? 'bg-[#0f1622] border-slate-700 text-amber-300'
+                            : 'bg-white border-amber-900/20 text-indigo-950'
                         }`}
                       >
-                        {/* JUDUL BAB / KITAB */}
-                        <div className="mb-4 pb-3 border-b border-amber-900/15">
-                          <span className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full mb-1.5 ${
-                            isNight ? 'bg-indigo-950 text-amber-300' : 'bg-indigo-100 text-indigo-900'
-                          }`}>
-                            {generatedContent.data?.fanKitab}
-                          </span>
-                          <h1 className={`text-base sm:text-lg font-extrabold leading-snug ${isNight ? 'text-amber-200' : 'text-indigo-950'}`}>
-                            {generatedContent.data?.namaKitab}
-                          </h1>
-                        </div>
+                        <Icon name="arrow-left" className="w-3.5 h-3.5" />
+                        <span>Kitab</span>
+                      </button>
+                      <span className={`hidden sm:inline-block w-2 h-2 rounded-full ${isNight ? 'bg-amber-400' : 'bg-indigo-800'}`}></span>
+                      <span className={`text-xs font-bold uppercase tracking-wider truncate ${isNight ? 'text-amber-300' : 'text-indigo-950'}`}>
+                        Lembar Syarah &amp; Tarkib
+                      </span>
+                    </div>
 
-                        {/* ISI HASIL BEDAH KITAB */}
-                        <FormattedKitabDocument
-                          markdownText={generatedContent.aiText}
-                          isNight={isNight}
-                          arabicScale={arabicScale}
-                          hideHarakat={hideHarakat}
-                        />
-
-                        {/* TOMBOL LANJUTKAN SYARAH JIKA PANJANG */}
-                        <div className={`mt-6 pt-4 border-t flex flex-wrap items-center justify-between gap-2 print:hidden ${
-                          isNight ? 'border-slate-800' : 'border-amber-900/15'
-                        }`}>
-                          <span className={`text-[11px] ${isNight ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Ingin memperpanjang penjelasan syarah &amp; hasyiyah di atas?
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleContinueSyarah}
-                            disabled={isContinuing || isRefining}
-                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer disabled:opacity-50 ${
-                              isNight
-                                ? 'bg-indigo-950 border-amber-400/40 text-amber-300 hover:bg-indigo-900'
-                                : 'bg-indigo-50 border-indigo-300 text-indigo-950 hover:bg-indigo-100'
-                            }`}
-                          >
-                            {isContinuing ? (
-                              <>
-                                <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                                <span>Menyambung Syarah...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Icon name="plus-circle" className="w-3.5 h-3.5" />
-                                <span>{isProUser ? 'Lanjutkan Syarah & Hasyiyah' : 'Lanjutkan Syarah (Pro)'}</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-
-                        {/* DAFTAR REFERENSI MAKTABAH SYAMILAH */}
-                        {generatedContent.sources && generatedContent.sources.length > 0 && (
-                          <div
-                            className={`mt-5 pt-4 border-t text-xs ${
-                              isNight ? 'border-slate-800 text-slate-400' : 'border-amber-900/15 text-slate-500'
-                            }`}
-                          >
-                            <p className="font-semibold mb-1.5 flex items-center gap-1">
-                              <Icon name="book-marked" className="w-3.5 h-3.5 text-amber-500" />
-                              <span>Rujukan Maktabah Syamilah (shamela.ws):</span>
-                            </p>
-                            <ul className="space-y-1 pl-4 list-disc">
-                              {generatedContent.sources.slice(0, 4).map((src, idx) => (
-                                <li key={idx}>
-                                  <a
-                                    href={src.uri}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className={`hover:underline break-all ${isNight ? 'text-amber-300' : 'text-indigo-800'}`}
-                                  >
-                                    {src.title}
-                                  </a>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* TANYA JAWAB LANJUTAN / PERDALAM SYARAH */}
-                    <form
-                      onSubmit={handleRefineDocument}
-                      className={`rounded-2xl border p-3.5 sm:p-4 shadow-xs space-y-2.5 transition-colors duration-300 ${
-                        isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className={`text-xs font-bold flex items-center gap-1.5 ${isNight ? 'text-amber-300' : 'text-indigo-950'}`}>
-                          <Icon name="message-square-plus" className="w-3.5 h-3.5 text-amber-500" />
-                          <span>Tanya Jawab &amp; Perdalam Syarah Kitab</span>
-                        </span>
-                        {!isProUser && (
-                          <button
-                            type="button"
-                            onClick={() => setShowUpgradeModal(true)}
-                            className="text-[11px] font-semibold text-amber-600 hover:underline cursor-pointer"
-                          >
-                            Fitur Pro &rarr;
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {[
-                          'Uraikan i\'rab setiap huruf dan rujukan semua dhamir',
-                          'Tambahkan qaul muktamad & ikhtilaf ulama dalam syarah',
-                          'Sertakan dalil hadits shahih & contoh kasus nyata'
-                        ].map((chip, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => setRefinePrompt(chip)}
-                            className={`text-[11px] px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
-                              isNight
-                                ? 'bg-[#0f1622] border-slate-700 text-slate-300 hover:border-amber-400 hover:text-amber-300'
-                                : 'bg-[#f4eee0] border-amber-900/15 text-slate-700 hover:bg-indigo-50 hover:text-indigo-950'
-                            }`}
-                          >
-                            {chip}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          value={refinePrompt}
-                          onChange={(e) => setRefinePrompt(e.target.value)}
-                          placeholder={isProUser ? "Tanyakan i'rab kata tertentu atau tambahan syarah..." : "Aktifkan Pro untuk tanya jawab syarah lanjutan..."}
-                          className={`w-full sm:flex-1 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none ${
-                            isNight
-                              ? 'border-slate-700 bg-[#0f1622] text-slate-100 focus:border-amber-400'
-                              : 'border-amber-900/20 bg-[#f8f5ec] text-slate-900 focus:bg-white focus:border-indigo-700'
-                          }`}
-                        />
+                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 flex-wrap justify-end">
+                      {/* KONTROL UKURAN HURUF ARAB & MODE SOROGAN GUNDUL */}
+                      <div
+                        className={`flex items-center rounded-xl border overflow-hidden ${
+                          isNight ? 'bg-[#0f1622] border-slate-700' : 'bg-white border-amber-900/20'
+                        }`}
+                      >
                         <button
-                          type="submit"
-                          disabled={isRefining || !refinePrompt.trim()}
-                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-indigo-900 hover:bg-indigo-950 disabled:opacity-50 text-amber-200 border border-amber-400/30 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                          type="button"
+                          onClick={() => setArabicScale(s => Math.max(0.85, Number((s - 0.15).toFixed(2))))}
+                          className={`px-2 py-1 text-[11px] font-bold cursor-pointer ${
+                            isNight ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-700 hover:bg-amber-50'
+                          }`}
+                          title="Perkecil Huruf Arab"
                         >
-                          {isRefining ? (
-                            <div className="w-3.5 h-3.5 border-2 border-amber-200/30 border-t-amber-200 rounded-full animate-spin" />
-                          ) : (
-                            <Icon name="send" className="w-3.5 h-3.5 text-amber-300" />
-                          )}
-                          <span>Perdalam</span>
+                          A-
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setArabicScale(s => Math.min(1.3, Number((s + 0.15).toFixed(2))))}
+                          className={`px-2 py-1 text-[11px] font-bold border-l cursor-pointer ${
+                            isNight
+                              ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                              : 'border-amber-900/15 text-slate-700 hover:bg-amber-50'
+                          }`}
+                          title="Perbesar Huruf Arab"
+                        >
+                          A+
                         </button>
                       </div>
-                    </form>
+
+                      <button
+                        type="button"
+                        onClick={() => setHideHarakat(h => !h)}
+                        className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          hideHarakat
+                            ? 'bg-amber-500 text-slate-950 border-amber-600'
+                            : isNight
+                              ? 'bg-[#0f1622] border-slate-700 text-slate-200 hover:bg-slate-800'
+                              : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
+                        }`}
+                        title="Mode Sorogan: Sembunyikan/Tampilkan Harakat untuk Latihan Baca Kitab Gundul"
+                      >
+                        <Icon name={hideHarakat ? 'eye-off' : 'eye'} className="w-3.5 h-3.5" />
+                        <span className="hidden xl:inline">{hideHarakat ? 'Gundul' : 'Syakal'}</span>
+                      </button>
+
+                      <button
+                        onClick={() => setIsEditMode(!isEditMode)}
+                        className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                          isEditMode
+                            ? 'bg-amber-200 text-amber-950 border border-amber-400'
+                            : isNight
+                              ? 'bg-[#0f1622] border-slate-700 text-slate-200 hover:bg-slate-800'
+                              : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
+                        }`}
+                      >
+                        <Icon name={isEditMode ? 'eye' : 'edit-3'} className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{isEditMode ? 'Pratinjau' : 'Edit'}</span>
+                      </button>
+                      <button
+                        onClick={handleCopyArabicOnly}
+                        className={`hidden sm:flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                          isNight
+                            ? 'bg-[#0f1622] border-slate-700 text-amber-300 hover:bg-slate-800'
+                            : 'bg-white border-amber-900/20 text-indigo-900 hover:bg-amber-50'
+                        }`}
+                        title="Salin Teks Arab Saja"
+                      >
+                        <Icon name={copiedArabicOnly ? 'check' : 'languages'} className="w-3.5 h-3.5" />
+                        <span>{copiedArabicOnly ? 'Arab Tersalin' : 'Arab'}</span>
+                      </button>
+                      <button
+                        onClick={handleCopyDocument}
+                        className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                          isNight
+                            ? 'bg-[#0f1622] border-slate-700 text-slate-200 hover:bg-slate-800'
+                            : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
+                        }`}
+                      >
+                        <Icon name={copiedDoc ? 'check' : 'copy'} className={`w-3.5 h-3.5 ${isNight ? 'text-amber-400' : 'text-indigo-800'}`} />
+                        <span>{copiedDoc ? 'Tersalin' : 'Salin'}</span>
+                      </button>
+                      <button
+                        onClick={handleShareWhatsApp}
+                        className={`flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                          isNight
+                            ? 'bg-emerald-950/90 border-emerald-700 text-emerald-300 hover:bg-emerald-900'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                        title="Bagikan Ringkasan ke WhatsApp"
+                      >
+                        <Icon name="share-2" className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">WA</span>
+                      </button>
+                      <button
+                        onClick={() => window.print()}
+                        className={`hidden md:flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                          isNight
+                            ? 'bg-[#0f1622] border-slate-700 text-slate-200 hover:bg-slate-800'
+                            : 'bg-white border-amber-900/20 text-slate-700 hover:bg-amber-50'
+                        }`}
+                      >
+                        <Icon name="printer" className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={handleDownloadWord}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-900 text-amber-200 hover:bg-indigo-950 border border-amber-400/25 shadow-2xs transition-colors cursor-pointer"
+                      >
+                        <Icon name="download" className="w-3.5 h-3.5 text-amber-300" />
+                        <span>.DOC</span>
+                      </button>
+                    </div>
                   </div>
-                )}
+
+                  <div
+                    className={`flex-1 overflow-y-auto p-3 sm:p-7 lg:p-9 transition-colors duration-300 ${
+                      isNight ? 'bg-[#0f1622]/60' : 'bg-[#efe9da]/55'
+                    }`}
+                  >
+                    <div className="max-w-3xl mx-auto space-y-4 sm:space-y-5">
+                      {aiError && (
+                        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-start gap-2.5">
+                          <Icon name="alert-circle" className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-semibold">Gagal memproses bedah kitab</p>
+                            <p className="text-xs text-red-700 mt-0.5">{aiError}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      {generatedContent?.isLiveAI && !isGenerating && (
+                        <form
+                          onSubmit={handleRefineDocument}
+                          className={`rounded-2xl p-2.5 border shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center gap-2 ${
+                            isNight
+                              ? 'bg-[#131b29] border-amber-400/30'
+                              : 'bg-[#fdfbf6] border-amber-800/20'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <Icon name="sparkles" className={`w-4 h-4 ml-1.5 shrink-0 ${isNight ? 'text-amber-400' : 'text-indigo-800'}`} />
+                            <input
+                              type="text"
+                              value={refinePrompt}
+                              onChange={(e) => setRefinePrompt(e.target.value)}
+                              placeholder="Tanya lebih dalam (misal: rincikan syarah atau i'rab kata tertentu)..."
+                              className={`flex-1 text-xs sm:text-sm focus:outline-none bg-transparent min-w-0 ${
+                                isNight ? 'text-slate-100 placeholder:text-slate-500' : 'text-slate-800'
+                              }`}
+                              disabled={isRefining || isContinuing}
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0 justify-end">
+                            <button
+                              type="submit"
+                              disabled={isRefining || isContinuing || !refinePrompt.trim()}
+                              className="px-3 py-1.5 rounded-xl bg-indigo-900 hover:bg-indigo-950 disabled:opacity-40 text-amber-200 text-xs font-semibold cursor-pointer shrink-0"
+                            >
+                              {isRefining ? 'Menyusun...' : 'Perdalam'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleContinueSyarah}
+                              disabled={isRefining || isContinuing}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0 ${
+                                isNight
+                                  ? 'bg-[#1a2538] border-amber-400/35 text-amber-300 hover:bg-slate-800'
+                                  : 'bg-amber-100/80 border-amber-600/25 text-indigo-950 hover:bg-amber-200/70'
+                              }`}
+                              title="Sambung otomatis jika penjelasan syarah atau i'rab terpotong"
+                            >
+                              <Icon name={isContinuing ? 'refresh-cw' : 'chevrons-right'} className={`w-3.5 h-3.5 ${isContinuing ? 'animate-spin' : ''}`} />
+                              <span>{isContinuing ? 'Menyambung...' : 'Lanjutkan Syarah'}</span>
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {generatedContent?.sources?.length > 0 && !isGenerating && (
+                        <div
+                          className={`flex flex-wrap items-center gap-1.5 text-[11px] px-3.5 py-2.5 rounded-xl border ${
+                            isNight
+                              ? 'bg-[#131b29] border-slate-800 text-slate-300'
+                              : 'bg-[#fdfbf6] border-amber-900/15 text-slate-600'
+                          }`}
+                        >
+                          <span className={`font-semibold ${isNight ? 'text-amber-300' : 'text-indigo-900'}`}>
+                            Rujukan Kitab:
+                          </span>
+                          {generatedContent.sources.slice(0, 4).map((src, idx) => (
+                            <a
+                              key={idx}
+                              href={src.uri}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md truncate max-w-[230px] border ${
+                                isNight
+                                  ? 'bg-[#0f1622] border-slate-700 text-amber-200'
+                                  : 'bg-indigo-50/70 border-indigo-200 text-indigo-950 hover:bg-indigo-100'
+                              }`}
+                            >
+                              <span className="truncate">{src.title}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      {isEditMode && generatedContent && !isGenerating ? (
+                        <div
+                          className={`rounded-2xl border p-4 space-y-3 shadow-xs ${
+                            isNight ? 'bg-[#131b29] border-slate-800' : 'bg-[#fdfbf6] border-amber-900/15'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className={`text-xs ${isNight ? 'text-slate-400' : 'text-slate-600'}`}>
+                              Edit langsung teks hasil bedah kitab (awalan <code>&gt; </code> untuk teks Arab RTL)
+                            </span>
+                            <button
+                              onClick={() => setIsEditMode(false)}
+                              className="px-3 py-1 rounded-lg bg-indigo-900 text-amber-200 text-xs font-semibold cursor-pointer"
+                            >
+                              Selesai Edit
+                            </button>
+                          </div>
+                          <textarea
+                            rows={20}
+                            dir="auto"
+                            value={generatedContent.aiText}
+                            onChange={(e) => handleUpdateCurrentContent(e.target.value)}
+                            className={`w-full rounded-xl border p-4 text-xs sm:text-sm font-mono leading-relaxed focus:outline-none ${
+                              isNight
+                                ? 'border-slate-700 bg-[#0f1622] text-slate-100 focus:border-amber-400'
+                                : 'border-amber-900/20 bg-white text-slate-800 focus:border-indigo-700'
+                            }`}
+                          />
+                        </div>
+                      ) : (
+                        /* LEMBAR BACA KITAB KLASIK */
+                        <div
+                          id="document-preview-area"
+                          className={`rounded-2xl border shadow-sm p-4 sm:p-9 md:p-11 leading-relaxed overflow-x-hidden transition-colors duration-300 ${
+                            isNight
+                              ? 'bg-[#131b29] border-amber-400/25 text-slate-100'
+                              : 'bg-[#fdfbf6] border-amber-900/20 text-slate-800'
+                          }`}
+                        >
+                          {isGenerating ? (
+                            <div className="py-20 flex flex-col items-center justify-center text-center space-y-3.5">
+                              <Icon name="refresh-cw" className={`w-8 h-8 animate-spin ${isNight ? 'text-amber-400' : 'text-indigo-800'}`} />
+                              <p className={`text-sm font-semibold ${isNight ? 'text-white' : 'text-slate-800'}`}>
+                                Memverifikasi Naskah, Harakat, I'rab &amp; Syarah Detail...
+                              </p>
+                              <p className={`text-xs max-w-sm ${isNight ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Mohon tunggu sejenak, sistem sedang menyusun bedah kitab sesuai rujukan syarah mu'tabar.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={handleCancelGenerate}
+                                className="mt-1 px-4 py-1.5 rounded-xl text-xs font-semibold border border-red-300 bg-red-50 text-red-700 hover:bg-red-100 cursor-pointer"
+                              >
+                                Batalkan Proses
+                              </button>
+                            </div>
+                          ) : generatedContent && (
+                            <div className="space-y-4">
+                              <div
+                                className={`pb-4 border-b space-y-2.5 ${
+                                  isNight ? 'border-slate-800' : 'border-amber-900/15'
+                                }`}
+                              >
+                                <p dir="rtl" className={`font-arabic text-center text-lg sm:text-xl pb-1 ${isNight ? 'text-amber-300' : 'text-indigo-950'}`}>
+                                  بِسْمِ اللَّهِ الرَّحْمَنِ الرَّحِيمِ
+                                </p>
+                              </div>
+
+                              <div>
+                                <FormattedKitabDocument
+                                  markdownText={generatedContent.aiText}
+                                  isNight={isNight}
+                                  arabicScale={arabicScale}
+                                  hideHarakat={hideHarakat}
+                                />
+
+                                {generatedContent?.isLiveAI && (
+                                  <div className={`mt-6 pt-4 border-t flex flex-wrap items-center justify-between gap-2 ${isNight ? 'border-slate-800' : 'border-amber-900/15'}`}>
+                                    <span className={`text-[11px] ${isNight ? 'text-slate-400' : 'text-slate-500'}`}>
+                                      Pembahasan fasal panjang belum selesai?
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={handleContinueSyarah}
+                                      disabled={isRefining || isContinuing}
+                                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 disabled:opacity-40 cursor-pointer transition-colors ${
+                                        isNight
+                                          ? 'bg-indigo-950 border-amber-400/35 text-amber-300 hover:bg-indigo-900'
+                                          : 'bg-indigo-50 border-indigo-200 text-indigo-950 hover:bg-indigo-100'
+                                      }`}
+                                    >
+                                      <Icon name={isContinuing ? 'refresh-cw' : 'arrow-down-circle'} className={`w-3.5 h-3.5 ${isContinuing ? 'animate-spin' : ''}`} />
+                                      <span>{isContinuing ? 'Sedang Menyambung Syarah...' : 'Lanjutkan / Sambung Syarah'}</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </section>
             </div>
           </main>
 
-          {/* FOOTER */}
-          <footer
-            className={`border-t py-4 px-6 mt-8 transition-colors duration-300 hidden lg:block ${
-              isNight ? 'border-slate-800 bg-[#0f1622]' : 'border-amber-900/15 bg-[#fdfbf6]'
+          {/* NAVIGASI BAWAH KHUSUS LAYAR HP (MOBILE BOTTOM DOCK) */}
+          <nav
+            className={`lg:hidden fixed bottom-0 inset-x-0 z-40 border-t backdrop-blur-md px-3 py-2 flex items-center justify-between gap-2.5 shadow-[0_-6px_20px_rgba(0,0,0,0.12)] ${
+              isNight
+                ? 'bg-[#121a29]/95 border-slate-800'
+                : 'bg-[#fdfbf6]/95 border-amber-900/20'
             }`}
           >
-            <div
-              className={`max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs ${
-                isNight ? 'text-slate-400' : 'text-slate-500'
+            <button
+              type="button"
+              onClick={() => setMobileTab('input')}
+              className={`flex-1 py-2.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mobileTab === 'input'
+                  ? 'bg-indigo-900 text-amber-200 shadow-xs border border-amber-400/30'
+                  : isNight
+                    ? 'bg-[#1a2538] text-slate-300'
+                    : 'bg-[#f3ecdb] text-slate-700'
               }`}
             >
-              <span>BedahKitab AI — Asisten Muthola'ah 12 Fan Kitab Kuning</span>
+              <Icon name="library" className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Pilih Kitab</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileTab('hasil')}
+              className={`flex-1 py-2.5 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mobileTab === 'hasil'
+                  ? 'bg-indigo-900 text-amber-200 shadow-xs border border-amber-400/30'
+                  : isNight
+                    ? 'bg-[#1a2538] text-slate-300'
+                    : 'bg-[#f3ecdb] text-slate-700'
+              }`}
+            >
+              <Icon name="book-open-check" className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Lembar Syarah</span>
+              {generatedContent?.isLiveAI && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              )}
+            </button>
+          </nav>
+
+          {/* FOOTER */}
+          <footer className={`py-5 px-4 sm:px-6 text-xs ${isNight ? 'text-slate-500' : 'text-slate-500'}`}>
+            <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+              <span>BedahKitab AI • Maktabah Tarkib Nahwu-Shorof &amp; Syarah 12 Fan Kitab Kuning</span>
               <span>
                 &copy; {new Date().getFullYear()}{' '}
                 <strong className={isNight ? 'text-amber-300' : 'text-indigo-950'}>Cecep Dendi Hardiana</strong>
               </span>
             </div>
           </footer>
-
-          {/* BOTTOM NAVIGATION KHUSUS MOBILE */}
-          <nav
-            className={`lg:hidden fixed bottom-0 inset-x-0 z-30 border-t backdrop-blur-md px-3 py-2 flex items-center gap-2 transition-colors ${
-              isNight ? 'bg-[#0f1622]/95 border-slate-800' : 'bg-[#fdfbf6]/95 border-amber-900/20'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => setMobileTab('input')}
-              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mobileTab === 'input'
-                  ? 'bg-indigo-900 text-amber-200 shadow-xs'
-                  : isNight
-                    ? 'bg-[#1a2538] text-slate-300'
-                    : 'bg-[#f3ecdb] text-slate-700'
-              }`}
-            >
-              <Icon name="library" className="w-4 h-4" />
-              <span>1. Fihris Kitab</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileTab('hasil')}
-              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mobileTab === 'hasil'
-                  ? 'bg-indigo-900 text-amber-200 shadow-xs'
-                  : isNight
-                    ? 'bg-[#1a2538] text-slate-300'
-                    : 'bg-[#f3ecdb] text-slate-700'
-              }`}
-            >
-              <Icon name="book-open-check" className="w-4 h-4" />
-              <span>2. Hasil Syarah</span>
-              {generatedContent && (
-                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-              )}
-            </button>
-          </nav>
         </div>
       );
     }
 
-    const root = ReactDOM.createRoot(document.getElementById('root'));
-    root.render(<App />);
+    function startApp() {
+      const rootEl = document.getElementById('root');
+      if (rootEl) {
+        const root = ReactDOM.createRoot(rootEl);
+        root.render(<App />);
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startApp);
+    } else {
+      startApp();
+    }
   </script>
 </body>
 </html>
