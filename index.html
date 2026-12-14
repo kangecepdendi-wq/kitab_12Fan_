@@ -91,10 +91,11 @@
   <script type="text/babel">
     const { useState, useEffect, useRef } = React;
 
-    // Otomatis mendeteksi endpoint /api/gemini saat di-hosting di Cloudflare Pages / Netlify
-    const DEFAULT_PROXY_URL = typeof window !== 'undefined' && window.location.protocol.startsWith('http')
+    // Endpoint proxy Cloudflare Worker (aktif di GitHub Pages, Workers, maupun Pages)
+    const CLOUDFLARE_WORKER_PROXY = 'https://gemini-proxy.kangecepdendi.workers.dev';
+    const DEFAULT_PROXY_URL = typeof window !== 'undefined' && window.location.hostname.endsWith('.pages.dev')
       ? '/api/gemini'
-      : '';
+      : CLOUDFLARE_WORKER_PROXY;
 
     function Icon({ name, className = "w-4 h-4" }) {
       const ref = useRef(null);
@@ -285,6 +286,9 @@ ATURAN WAJIB FORMAT OUTPUT & KEABSAHAN SUMBER:
       if (isProxyConfigured) {
         connectionModes.push({ type: 'proxy', url: activeProxy, model: 'gemini-3-flash-preview' });
         connectionModes.push({ type: 'proxy', url: activeProxy, model: 'gemini-2.5-flash' });
+        if (activeProxy !== CLOUDFLARE_WORKER_PROXY) {
+          connectionModes.push({ type: 'proxy', url: CLOUDFLARE_WORKER_PROXY, model: 'gemini-3-flash-preview' });
+        }
       }
       if (isCanvasEnv || connectionModes.length === 0) {
         connectionModes.push({ type: 'direct', apiKey: '', model: 'gemini-3-flash-preview' });
